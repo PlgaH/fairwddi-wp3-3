@@ -469,6 +469,7 @@ def stream_ddi_c_xml(file_path: Path, profile: ImportProfile) -> Iterator[RawRes
     if isinstance(data_dscr_list, dict):
         data_dscr_list = [data_dscr_list]
 
+    seen_concepts: set[str] = set()
     for data_dscr in data_dscr_list:
         vars_list = data_dscr.get("var", [])
         if isinstance(vars_list, dict):
@@ -479,6 +480,34 @@ def stream_ddi_c_xml(file_path: Path, profile: ImportProfile) -> Iterator[RawRes
             var_urn = f"urn:ddi:codebook:var:{study_id}:{var_name}:1.0.0"
 
             refs: set[str] = set()
+            concepts_list = var.get("concept", [])
+            if isinstance(concepts_list, dict):
+                concepts_list = [concepts_list]
+            for c_idx, c_item in enumerate(concepts_list):
+                if not isinstance(c_item, dict):
+                    continue
+                c_text = str(c_item.get("content") or c_item.get("#text") or "").strip()
+                c_uri = c_item.get("vocabUri") or c_item.get("@vocabURI") or c_item.get("vocabURI")
+                c_vocab = c_item.get("vocab") or c_item.get("@vocab")
+                c_urn = (
+                    c_item.get("ddiLifecycleUrn")
+                    or c_item.get("@ddiLifecycleUrn")
+                    or f"urn:ddi:codebook:concept:{study_id}:{var_name}-{c_idx + 1}:1.0.0"
+                )
+                if c_text or c_uri:
+                    refs.add(str(c_urn))
+                    if str(c_urn) not in seen_concepts:
+                        seen_concepts.add(str(c_urn))
+                        yield RawResourceNode(
+                            resource_type="Concept",
+                            raw_urn=str(c_urn),
+                            raw_value={
+                                "label": c_text or str(c_uri),
+                                "uri": c_uri,
+                                "vocabulary": c_vocab,
+                            },
+                            referenced_urns=set(),
+                        )
             categories = var.get("catgry", [])
             if isinstance(categories, dict):
                 categories = [categories]
@@ -523,6 +552,21 @@ def stream_ddi_c_xml(file_path: Path, profile: ImportProfile) -> Iterator[RawRes
                 raw_value=var,
                 referenced_urns=refs,
             )
+
+
+def stream_ddi_l_33_models(
+    file_path: str | Path,
+    *,
+    resource_types: list[str] | None = None,
+) -> Iterator[Any]:
+    """Stream typed ``model_3_3`` resources from a DDI-L 3.3 XML file via ``dartfx-ddi``."""
+    from dartfx.ddi.ddilifecycle import stream_ddil
+
+    yield from stream_ddil(
+        str(file_path),
+        resource_types=resource_types,
+        model_version="3.3",
+    )
 
 
 def stream_resources(

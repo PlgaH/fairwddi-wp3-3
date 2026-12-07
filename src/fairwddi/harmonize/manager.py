@@ -32,6 +32,14 @@ from fairwddi.utils.urn import generate_generic_urn, slugify, validate_ddi_urn
 
 logger = logging.getLogger(__name__)
 
+# Canonical W3C PROV-O / SKOS / DCTERMS predicates aligned with dartfx-ddi harmonizer lineage
+LINEAGE_PREDICATES: dict[str, str] = {
+    "REVISED_VERSION": "prov:wasRevisionOf",
+    "DERIVED_FROM": "prov:wasDerivedFrom",
+    "TRANSLATION_OF": "dcterms:isVersionOf",
+    "CANONICAL_EQUIVALENT": "skos:exactMatch",
+}
+
 
 def _compute_hashes(resource_type: str, normalized_fields: dict[str, Any]) -> dict[str, str]:
     """Compute deterministic SHA-256 content and facet hashes."""

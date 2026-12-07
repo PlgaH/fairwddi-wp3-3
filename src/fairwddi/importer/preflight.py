@@ -82,8 +82,15 @@ def _resolve_ddic_profile(profile_arg: str | Path | ImportProfile | None) -> Pat
                 if cand.is_file():
                     return cand
 
-    # 3. Built-in DDI-C profiles in dartfx-ddi
-    if name.lower() in ("recommended", "cdif", "schema"):
+    # 3. Dynamically discovered built-in DDI-C profiles in dartfx-ddi (e.g. cessda, ddi-lite, cdif)
+    try:
+        from dartfx.ddi.ddicodebook.profiles import list_builtin_profiles
+
+        builtins = {p.lower() for p in list_builtin_profiles()}
+    except Exception:
+        builtins = {"recommended", "cdif", "cessda", "ddi-lite", "schema"}
+
+    if name.lower() in builtins:
         return name.lower()
 
     return "recommended"
@@ -636,4 +643,104 @@ def upgrade_ddic_to_ddil(
         "harmonize_questions": harmonize_questions,
         "category_scheme_mode": norm_scheme_mode,
         **summary,
+    }
+
+
+def merge_bilingual_ddic(
+    canonical_path: str | Path,
+    translated_path: str | Path,
+    *,
+    output_path: str | Path | None = None,
+    auto_approve: bool = False,
+    validate: bool = False,
+    profile: str = "recommended",
+) -> dict[str, Any]:
+    """Assess and merge canonical + translated DDI-Codebook XML files via ``dartfx-ddi``.
+
+    Produces a unified bilingual DDI-Codebook 2.6 XML document ready for DDI-L 4.0 upgrade
+    and ingestion, while surfacing any structural or statistical discrepancies from
+    ``assess_merge``.
+    """
+    from dartfx.ddi.ddicodebook.i18n import assess_merge, execute_merge
+    from dartfx.ddi.ddicodebook.utils import validate_codebook_xml
+
+    canon = Path(canonical_path).resolve()
+    trans = Path(translated_path).resolve()
+    if not canon.exists():
+        raise FileNotFoundError(f"Canonical DDI-C file not found: {canon}")
+    if not trans.exists():
+        raise FileNotFoundError(f"Translated DDI-C file not found: {trans}")
+
+    plan = assess_merge(
+        canon,
+        trans,
+        canonical_file_path=str(canon),
+        translated_file_path=str(trans),
+    )
+    discrepancy_count = len(plan.discrepancies)
+    pending_review = sum(
+        1 for d in plan.discrepancies if getattr(d, "requires_review", False)
+    )
+
+    merged_cb = execute_merge(plan, auto_approve=auto_approve)
+    xml_content = merged_cb.to_xml_string()
+
+    dest = (
+        Path(output_path).resolve()
+        if output_path is not None
+        else canon.with_name(f"{canon.stem}.bilingual.xml")
+    )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(xml_content, encoding="utf-8")
+
+    validated: bool | None = None
+    validation_errors: list[str] = []
+    validation_warnings: list[str] = []
+    if validate:
+        is_valid, report = validate_codebook_xml(xml_content, profile=profile)
+        validated = bool(is_valid)
+        validation_errors = [str(e) for e in report.get("errors", [])]
+        validation_warnings = [str(w) for w in report.get("warnings", [])]
+
+    return {
+        "canonical_file": str(canon),
+        "translated_file": str(trans),
+        "output_file": str(dest),
+        "discrepancy_count": discrepancy_count,
+        "pending_review_count": pending_review,
+        "validated": validated,
+        "validation_errors": validation_errors,
+        "validation_warnings": validation_warnings,
+    }
+
+
+def generate_ddic_brief(
+    file_path: str | Path,
+    *,
+    sections: list[str] | None = None,
+    output_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate a compact Markdown study brief from a DDI-Codebook XML file via ``dartfx-ddi``."""
+    from dartfx.ddi.ddicodebook.markdown import codebook_to_markdown
+    from dartfx.ddi.ddicodebook.utils import loadxml
+
+    src = Path(file_path).resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"DDI-C file not found: {src}")
+
+    cb = loadxml(str(src))
+    markdown_text = codebook_to_markdown(cb, sections=sections)
+
+    saved_path: str | None = None
+    if output_path is not None:
+        dest = Path(output_path).resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(markdown_text, encoding="utf-8")
+        saved_path = str(dest)
+
+    return {
+        "source_file": str(src),
+        "output_file": saved_path,
+        "markdown": markdown_text,
+        "char_count": len(markdown_text),
     }

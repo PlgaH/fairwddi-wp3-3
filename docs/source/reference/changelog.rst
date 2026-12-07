@@ -14,6 +14,13 @@ Project Timeline Overview
 Release History
 ---------------
 
+Unreleased (2026-12-06)
+~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Multi-Standard Metadata Export Engine** (``fairwddi.exporter``): Added ``fairwddi export`` CLI, ``/api/export`` & ``/api/export/preview`` REST endpoints, and bulk-hydrated ``ExportBundle`` with transitive closure supporting **DDI-L 4.0** (XML/JSON/JSONL), **DDI-L 3.3** (``ResourcePackage``, ``DDIInstance``, ``FragmentInstance`` via ``codec_3_3``), **DDI-C 2.6** (StudyUnit flattening with root ``xml:lang`` inheritance and profile validation), and **DDI-CDI 1.1** (JSON-LD/Turtle/RDF-XML with SHACL validation).
+* **Scheme Selection & Saved-Search Groups**: Extended ``fairwddi.groups.resolver`` with ``scheme:<urn>`` across all 6 DDI ``*Scheme`` models and added ``create_search_result_group()`` for saving discovery query results as reusable Groups.
+* **``dartfx-ddi`` 0.4.0 Integration**: Upgraded ``dartfx-ddi`` to ``0.4.0``, adding dynamic built-in DDI-C profile discovery (``cessda``, ``ddi-lite``, ``cdif``, ``recommended``, ``schema``), bilingual DDI-C merging (``fairwddi preflight merge-i18n``), Markdown study briefs (``fairwddi preflight brief``), ``vocabURI`` concept extraction, typed DDI-L 3.3 streaming, and pivot-translation / lineage helpers.
+
 Version 0.1.0-RC1 (2026-11-12)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

@@ -7,6 +7,7 @@ and harmonization workflows:
 - ``batch:<id>`` — resources created by a specific ``IngestBatch``
 - ``study:<urn>`` — single ``StudyUnit`` + full cascade (Datafile, InstanceVariable,
   RepresentedVariable, QuestionItem, CodeList, Category, ConceptualVariable, Concept)
+- ``scheme:<urn>`` — single DDI ``*Scheme`` + all direct member items
 - ``bank`` / ``bank:all`` / ``bank:imported`` / ``bank:harmonized`` — bank slices by origin
 - ``urn:<u1,u2,...>`` — explicit list of resource URNs
 """
@@ -25,7 +26,7 @@ class ResourceSetSpec(BaseModel):
     """Parsed specifier describing a target resource set."""
 
     raw_spec: str
-    kind: Literal["group", "batch", "study", "bank", "urns"]
+    kind: Literal["group", "batch", "study", "scheme", "bank", "urns"]
     identifier: str | None = None
 
 
@@ -79,7 +80,7 @@ def parse_resource_set_spec(spec: str) -> ResourceSetSpec:
     if ":" not in raw:
         raise ValueError(
             f"Unrecognized set specifier '{raw}'. Expected one of: "
-            "'group:<slug|urn>', 'batch:<id>', 'study:<urn>', "
+            "'group:<slug|urn>', 'batch:<id>', 'study:<urn>', 'scheme:<urn>', "
             "'bank[:all|imported|harmonized]', or 'urn:<u1,u2,...>'."
         )
 
@@ -95,12 +96,14 @@ def parse_resource_set_spec(spec: str) -> ResourceSetSpec:
         return ResourceSetSpec(raw_spec=raw, kind="batch", identifier=ident_clean)
     if prefix_low == "study":
         return ResourceSetSpec(raw_spec=raw, kind="study", identifier=ident_clean)
+    if prefix_low == "scheme":
+        return ResourceSetSpec(raw_spec=raw, kind="scheme", identifier=ident_clean)
     if prefix_low == "urn":
         return ResourceSetSpec(raw_spec=raw, kind="urns", identifier=ident_clean)
 
     raise ValueError(
         f"Unsupported set prefix '{prefix_low}' in '{raw}'. Expected 'group', 'batch', 'study', "
-        "'bank', or 'urn'."
+        "'scheme', 'bank', or 'urn'."
     )
 
 
@@ -252,6 +255,69 @@ def _expand_group_recursive(
             urns_by_type.setdefault(r_type, set()).add(r_urn)
 
 
+def _expand_scheme_members(scheme_urn: str, scheme_type: str) -> dict[str, set[str]]:
+    """Expand a DDI ``*Scheme`` URN to itself plus all direct member resource URNs."""
+    from fairwddi.models import (
+        Category,
+        CodeList,
+        Concept,
+        ConceptualVariable,
+        InstanceVariable,
+        QuestionItem,
+        RepresentedVariable,
+    )
+
+    result: dict[str, set[str]] = {scheme_type: {scheme_urn}}
+    if scheme_type == "ConceptScheme":
+        members = set(Concept.objects.filter(scheme_id=scheme_urn).values_list("urn", flat=True))
+        if members:
+            result["Concept"] = members
+    elif scheme_type == "ConceptualVariableScheme":
+        members = set(
+            ConceptualVariable.objects.filter(scheme_id=scheme_urn).values_list("urn", flat=True)
+        )
+        if members:
+            result["ConceptualVariable"] = members
+    elif scheme_type == "QuestionScheme":
+        members = set(
+            QuestionItem.objects.filter(scheme_id=scheme_urn).values_list("urn", flat=True)
+        )
+        if members:
+            result["QuestionItem"] = members
+    elif scheme_type == "CategoryScheme":
+        cats = set(Category.objects.filter(scheme_id=scheme_urn).values_list("urn", flat=True))
+        if cats:
+            result["Category"] = cats
+        cls = set(CodeList.objects.filter(scheme_id=scheme_urn).values_list("urn", flat=True))
+        if cls:
+            result["CodeList"] = cls
+    elif scheme_type == "RepresentedVariableScheme":
+        members = set(
+            RepresentedVariable.objects.filter(scheme_id=scheme_urn).values_list("urn", flat=True)
+        )
+        if members:
+            result["RepresentedVariable"] = members
+    elif scheme_type == "InstanceVariableScheme":
+        members = set(
+            InstanceVariable.objects.filter(scheme_id=scheme_urn).values_list("urn", flat=True)
+        )
+        if members:
+            result["InstanceVariable"] = members
+    return result
+
+
+_SCHEME_TYPES = frozenset(
+    {
+        "ConceptScheme",
+        "ConceptualVariableScheme",
+        "QuestionScheme",
+        "CategoryScheme",
+        "RepresentedVariableScheme",
+        "InstanceVariableScheme",
+    }
+)
+
+
 def _merge_type_maps(
     target: dict[str, set[str]], source: dict[str, set[str]]
 ) -> dict[str, set[str]]:
@@ -295,6 +361,18 @@ def resolve_resource_set(
         study_urns.add(su.urn)
         label = su.urn
         _merge_type_maps(urns_by_type, _expand_study_cascade(study_urns))
+
+    elif parsed.kind == "scheme":
+        assert parsed.identifier is not None
+        reg = (
+            UrnRegistry.objects.filter(urn=parsed.identifier, resource_type__in=_SCHEME_TYPES)
+            .values("urn", "resource_type")
+            .first()
+        )
+        if reg is None:
+            raise ValueError(f"Scheme '{parsed.identifier}' not found.")
+        label = reg["urn"]
+        _merge_type_maps(urns_by_type, _expand_scheme_members(reg["urn"], reg["resource_type"]))
 
     elif parsed.kind == "batch":
         assert parsed.identifier is not None

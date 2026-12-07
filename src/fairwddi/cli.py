@@ -687,6 +687,96 @@ def preflight_profiles_cmd() -> None:
 
     console.print(table)
 
+    try:
+        from dartfx.ddi.ddicodebook.profiles import list_builtin_profiles
+
+        ddic_builtins = list_builtin_profiles()
+        if ddic_builtins:
+            console.print(
+                "\n[bold cyan]Built-in DDI-Codebook Validation Profiles (dartfx-ddi):[/bold cyan] "
+                + ", ".join(f"[green]{p}[/green]" for p in ddic_builtins)
+            )
+    except Exception:
+        pass
+
+
+@preflight_app.command("merge-i18n")
+def preflight_merge_i18n_cmd(
+    canonical: str = typer.Argument(..., help="Path to canonical language DDI-C XML file."),
+    translated: str = typer.Argument(..., help="Path to translated language DDI-C XML file."),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Destination path for merged bilingual DDI-C 2.6 XML.",
+    ),
+    auto_approve: bool = typer.Option(
+        False,
+        "--auto-approve",
+        help="Auto-approve non-fatal merge discrepancies during execution.",
+    ),
+    validate: bool = typer.Option(
+        False,
+        "--validate",
+        help="Validate the merged DDI-C 2.6 XML against a validation profile.",
+    ),
+    profile: str = typer.Option(
+        "recommended",
+        "--profile",
+        "-p",
+        help="DDI-C validation profile (recommended, cessda, ddi-lite, schema, cdif).",
+    ),
+) -> None:
+    """Assess and merge canonical + translated DDI-C XML files into one bilingual DDI-C 2.6 file."""
+    from fairwddi.importer.preflight import merge_bilingual_ddic
+
+    try:
+        res = merge_bilingual_ddic(
+            canonical,
+            translated,
+            output_path=output,
+            auto_approve=auto_approve,
+            validate=validate,
+            profile=profile,
+        )
+    except Exception as exc:
+        console.print(f"[bold red]Preflight Merge Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"[bold green]Merged bilingual DDI-C XML:[/bold green] [cyan]{res['output_file']}[/cyan] "
+        f"([dim]discrepancies={res['discrepancy_count']}, "
+        f"validated={res['validated']}[/dim])"
+    )
+
+
+@preflight_app.command("brief")
+def preflight_brief_cmd(
+    file_path: str = typer.Argument(..., help="Path to DDI-Codebook XML file."),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Optional Markdown output file path (prints to stdout if omitted).",
+    ),
+) -> None:
+    """Generate a compact Markdown study brief from a DDI-Codebook XML file."""
+    from fairwddi.importer.preflight import generate_ddic_brief
+
+    try:
+        res = generate_ddic_brief(file_path, output_path=output)
+    except Exception as exc:
+        console.print(f"[bold red]Preflight Brief Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if output is not None:
+        console.print(
+            f"[bold green]Wrote study brief:[/bold green] [cyan]{res['output_file']}[/cyan] "
+            f"({res['char_count']:,} chars)"
+        )
+    else:
+        typer.echo(res["markdown"])
+
 
 @preflight_app.command("profile")
 def preflight_profile_cmd(
@@ -1519,6 +1609,152 @@ def harmonize_undo_cmd(
         f"[bold green]Reverted Job [cyan]{res['job_id']}[/cyan]:[/bold green] "
         f"removed {res.get('removed_semantic_links', 0)} semantic link(s)."
     )
+
+
+@app.command("export")
+def export_cmd(
+    spec: str = typer.Argument(
+        ...,
+        help=(
+            "Resource set specifier: 'group:<slug|urn>', 'scheme:<urn>', 'study:<urn>', "
+            "'batch:<id>', 'bank[:all|imported|harmonized]', or 'urn:<u1,u2,...>'."
+        ),
+    ),
+    format_name: str = typer.Option(
+        "ddil4",
+        "--format",
+        "-f",
+        help=(
+            "Target standard: ddil4 (ddi-l@4.0), ddil33 (ddi-l@3.3), "
+            "ddic26 (ddi-c@2.6), ddicdi (ddi-cdi@1.1)."
+        ),
+    ),
+    serialization: str | None = typer.Option(
+        None,
+        "--serialization",
+        "-s",
+        help=(
+            "Output serialization (ddil4: xml|json|jsonl; "
+            "ddil33/ddic26: xml; ddicdi: jsonld|turtle|rdfxml)."
+        ),
+    ),
+    packaging: str = typer.Option(
+        "package",
+        "--packaging",
+        "-p",
+        help=(
+            "DDI-L packaging: 'package' (ResourcePackage, default), "
+            "'instance' (DDIInstance), or 'fragment'."
+        ),
+    ),
+    closure: str = typer.Option(
+        "full",
+        "--closure",
+        help=(
+            "Dependency closure mode: 'full' (self-contained, default) "
+            "or 'none' (strict selection)."
+        ),
+    ),
+    lang: str | None = typer.Option(
+        None,
+        "--lang",
+        help="Preferred ISO 639-1 language code (also sets default xml:lang on DDI-C 2.6).",
+    ),
+    multilingual: bool = typer.Option(
+        False,
+        "--multilingual",
+        help="Emit secondary-language siblings with xml:lang in DDI-C 2.6 exports.",
+    ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Destination file path (prints to stdout if omitted).",
+    ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Fail on DDI-L 3.3 compatibility issues instead of emitting warnings.",
+    ),
+    validate: bool = typer.Option(
+        False,
+        "--validate",
+        help="Run post-export validation (e.g. DDI-C 2.6 profile validation).",
+    ),
+    profile: str = typer.Option(
+        "recommended",
+        "--profile",
+        help="Validation profile for DDI-C 2.6 (recommended, cessda, ddi-lite, schema, cdif).",
+    ),
+    agency: str | None = typer.Option(
+        None,
+        "--agency",
+        help="Override default DDI maintenance agency for synthesized container URNs.",
+    ),
+    manifest_out: Path | None = typer.Option(
+        None,
+        "--manifest",
+        help="Optional path to write the JSON export audit manifest.",
+    ),
+) -> None:
+    """Export database metadata to DDI-L 4.0, DDI-L 3.3, DDI-C 2.6, or DDI-CDI 1.1."""
+    from typing import Literal, cast
+
+    from fairwddi.exporter import export_metadata
+
+    configure_django_for_cli()
+    if packaging not in ("package", "instance", "fragment"):
+        console.print(
+            f"[bold red]Export Error:[/bold red] Invalid --packaging '{packaging}'. "
+            "Expected 'package', 'instance', or 'fragment'."
+        )
+        raise typer.Exit(code=1)
+    if closure not in ("full", "none"):
+        console.print(
+            f"[bold red]Export Error:[/bold red] Invalid --closure '{closure}'. "
+            "Expected 'full' or 'none'."
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        result = export_metadata(
+            spec,
+            target_format=format_name,
+            serialization=serialization,
+            packaging=cast(Literal["package", "instance", "fragment"], packaging),
+            closure=cast(Literal["full", "none"], closure),
+            lang=lang,
+            multilingual=multilingual,
+            strict=strict,
+            validate_output=validate,
+            profile=profile,
+            agency=agency,
+            output_path=output,
+        )
+    except Exception as exc:
+        console.print(f"[bold red]Export Error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if manifest_out is not None:
+        manifest_out.parent.mkdir(parents=True, exist_ok=True)
+        manifest_out.write_text(result.manifest.model_dump_json(indent=2), encoding="utf-8")
+
+    if output is not None:
+        m = result.manifest
+        console.print(
+            f"[bold green]Exported {m.total_resources} resource(s)[/bold green] "
+            f"to [cyan]{output}[/cyan] "
+            f"([dim]{m.target_format} / {m.serialization}"
+            + (f" / {m.packaging}" if m.packaging else "")
+            + "[/dim])"
+        )
+        if m.issues:
+            console.print(
+                f"[yellow]{len(m.issues)} diagnostic issue(s):[/yellow] "
+                + "; ".join(i.message for i in m.issues[:3])
+            )
+    else:
+        typer.echo(result.content, nl=False)
 
 
 @app.command("serve")

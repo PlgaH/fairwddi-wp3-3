@@ -414,3 +414,47 @@ def delete_group(identifier: str) -> dict[str, Any]:
         "slug": group_slug,
         "deleted": True,
     }
+
+
+def create_search_result_group(
+    name: str | dict[str, str],
+    member_urns: Sequence[str],
+    *,
+    query: str | None = None,
+    filters: dict[str, Any] | None = None,
+    slug: str | None = None,
+    description: str | dict[str, str] | None = None,
+    agency: str | None = None,
+) -> dict[str, Any]:
+    """Save discovery/search query results as a reusable ``Group`` (``group_type='search_result'``).
+
+    Persists the matched URN snapshot in ``references`` (and ``dcterms:isPartOf`` triples)
+    while recording the originating query/filter criteria and timestamp in
+    ``extended_attributes`` for reproducibility and future refreshability.
+    """
+    import json
+    from datetime import UTC, datetime
+
+    from fairwddi.models import Group
+
+    details = create_group(
+        name=name,
+        slug=slug,
+        group_type="search_result",
+        description=description,
+        member_urns=member_urns,
+        agency=agency,
+        origin="instantiated",
+    )
+    ext_attrs: list[dict[str, Any]] = [
+        {"type": "saved_at", "value": datetime.now(UTC).isoformat()},
+    ]
+    if query is not None:
+        ext_attrs.append({"type": "search_query", "value": query})
+    if filters:
+        ext_attrs.append({"type": "search_filters", "value": json.dumps(filters, sort_keys=True)})
+
+    group = Group.objects.get(urn=details["urn"])
+    group.extended_attributes = ext_attrs
+    group.save(update_fields=["extended_attributes", "updated_at"])
+    return details

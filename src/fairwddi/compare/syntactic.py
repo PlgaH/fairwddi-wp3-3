@@ -258,6 +258,29 @@ def _compare_pair_syntactic(
             best_type = str(ml_res.match_type.value)
             best_details["rationale"] = ml_res.rationale
 
+    # 1b. Optional pivot-translation check for disjoint-language pairs via dartfx-ddi
+    if best_score < syn_cfg.threshold and src_ml and tgt_ml:
+        translation_dict = getattr(syn_cfg, "translation_dictionary", None)
+        if translation_dict and not (set(src_ml.keys()) & set(tgt_ml.keys())):
+            from dartfx.ddi.harmonizer.translation import (
+                CachedTranslationBridge,
+                DictionaryTranslationBridge,
+            )
+
+            bridge = CachedTranslationBridge(DictionaryTranslationBridge(translation_dict))
+            src_lang, src_txt = next(iter(src_ml.items()))
+            tgt_lang, tgt_txt = next(iter(tgt_ml.items()))
+            translated = bridge.translate(src_txt, source_lang=src_lang, target_lang=tgt_lang)
+            if translated:
+                pivot_norm = normalizer.normalize(translated)
+                tgt_norm = normalizer.normalize(tgt_txt)
+                if pivot_norm and pivot_norm == tgt_norm:
+                    best_score = 0.98
+                    best_type = MatchType.TRANSLATION_EQUIVALENT.value
+                    best_details["rationale"] = (
+                        f"Pivot translation match ({src_lang} -> {tgt_lang}) via dartfx-ddi"
+                    )
+
     # 2. Same-language wording, punctuation, inclusive writing, and typo checks
     shared_langs = sorted(set(src_raw_ml.keys()) & set(tgt_raw_ml.keys()))
     for lang in shared_langs:

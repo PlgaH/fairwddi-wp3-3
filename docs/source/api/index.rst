@@ -16,5 +16,6 @@ Modules
    groups
    compare
    harmonize
+   exporter
    api_ref
    utils

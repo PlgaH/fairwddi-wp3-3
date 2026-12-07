@@ -22,7 +22,7 @@ As part of the **FAIRwDDI** research infrastructure initiative (Work Package 3, 
 2. **Native Multilingual Support:** Implement multi-language metadata handling (`xml:lang`) across all question wording, response categories, and variable concepts using PostgreSQL `JSONB` array of objects.
 3. **Harmonization & Variable Cascade:** Establish the 3-tier DDI variable cascade (`ConceptualVariable` → `RepresentedVariable` → `InstanceVariable`) anchored to controlled vocabularies and multilingual thesauri (e.g. CESSDA ELSST).
 4. **Lightweight & Maintainable Profile:** Deliver a focused, robust DDI profile specifically tailored for question banks without importing unneeded specification bloat.
-5. **Streaming Ingestion & Multi-Standard Adapters:** Implement high-performance staging and streaming normalization supporting DDI 4 JSON, DDI-L 3.3 XML, DDI-C 2.5, Croissant, and CSV.
+5. **Streaming Ingestion & Multi-Standard Import/Export:** Implement high-performance streaming ingestion (`DDI-L 4.0`, `DDI-L 3.3`, `DDI-C 2.5/2.6`) and multi-standard database export (`DDI-L 4.0`, `DDI-L 3.3`, `DDI-C 2.6`, `DDI-CDI 1.1`) powered by `dartfx-ddi` 0.4.0.
 
 > [!NOTE]
 > **DDI Document Availability & Licensing Notice:**  
@@ -191,6 +191,20 @@ uv run fairwddi compare run \
 # --- Comparison-Driven Harmonization (fairwddi harmonize) ---
 uv run fairwddi harmonize plan ./compare_output/compare-*.comparison.yaml --approve-high
 uv run fairwddi harmonize execute ./compare_output/harmonize-*.harmonize.plan.yaml
+
+# --- Preflight Bilingual DDI-C Merge & Study Briefs (fairwddi preflight) ---
+uv run fairwddi preflight merge-i18n study_fr.xml study_en.xml -o study_bilingual.xml --validate --profile cessda
+uv run fairwddi preflight brief study_fr.xml -o study_brief.md
+
+# --- Multi-Standard Metadata Export (fairwddi export) ---
+# Export a Group or Scheme (defaults to ResourcePackage packaging)
+uv run fairwddi export group:ess-fr --format ddil4 -o ess_fr.ddi4.xml
+uv run fairwddi export scheme:urn:ddi:fr.cdsp:QS-POL:1.0.0 --format ddil33 --packaging fragment -o qs.ddi33.xml
+uv run fairwddi export group:ess-fr --format ddicdi --serialization turtle --validate -o ess_fr.cdi.ttl
+
+# Export a StudyUnit to DDI-L 3.3 (DDIInstance) or DDI-C 2.6 (with profile validation)
+uv run fairwddi export study:urn:ddi:fr.cdsp:SU-2026:1.0.0 --format ddil33 --packaging instance -o study.ddi33.xml
+uv run fairwddi export study:urn:ddi:fr.cdsp:SU-2026:1.0.0 --format ddic26 --validate --profile recommended -o study.ddic26.xml
 ```
 
 > 📖 **Full CLI Documentation:** See the **[CLI User Guide](deliverables/research/cli_user_guide.md)** for complete command options, environment variables, and programmatic Python examples.

@@ -314,8 +314,8 @@ wheels = [
 
 [[package]]
 name = "dartfx-ddi"
-version = "0.3.0"
-source = { git = "https://github.com/DataArtifex/ddi-toolkit.git?rev=main#5329468a64d9d1db3c5a19678d1b3b765049a367" }
+version = "0.4.0"
+source = { git = "https://github.com/DataArtifex/ddi-toolkit.git?rev=main#1b2a0e8bce314907c380a0d39134e9faf918db1b" }
 dependencies = [
     { name = "dartfx-rdf" },
     { name = "httpx" },

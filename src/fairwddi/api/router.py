@@ -1770,3 +1770,75 @@ def get_generic_resource(request: Any, urn: str) -> GenericResourceSummary:
     except LookupError:
         pass
     return _serialize_generic_resource(reg, obj)
+
+
+@api.get(
+    "/export/preview",
+    summary="Preview resource counts and diagnostics for a metadata export",
+)
+def preview_export_endpoint(
+    request: Any,
+    spec: str = Query(..., description="Resource set specifier (group:, scheme:, study:, etc.)"),
+    format: str = Query("ddil4", description="Target format (ddil4, ddil33, ddic26, ddicdi)"),
+    serialization: str | None = Query(None, description="Optional serialization format"),
+    packaging: str = Query("package", description="DDI-L packaging (package, instance, fragment)"),
+    closure: str = Query("full", description="Dependency closure (full or none)"),
+    lang: str | None = Query(None, description="Optional ISO 639-1 language code"),
+) -> dict[str, Any]:
+    """Return the ExportManifest (counts, warnings) without downloading the full payload."""
+    from typing import Literal, cast
+
+    from fairwddi.exporter import export_metadata
+
+    result = export_metadata(
+        spec,
+        target_format=format,
+        serialization=serialization,
+        packaging=cast(Literal["package", "instance", "fragment"], packaging),
+        closure=cast(Literal["full", "none"], closure),
+        lang=lang,
+    )
+    return result.manifest.model_dump()
+
+
+@api.get(
+    "/export",
+    summary="Download exported metadata in DDI-L 4.0, DDI-L 3.3, DDI-C 2.6, or DDI-CDI 1.1",
+)
+def download_export_endpoint(
+    request: Any,
+    spec: str = Query(..., description="Resource set specifier (group:, scheme:, study:, etc.)"),
+    format: str = Query("ddil4", description="Target format (ddil4, ddil33, ddic26, ddicdi)"),
+    serialization: str | None = Query(None, description="Optional serialization format"),
+    packaging: str = Query("package", description="DDI-L packaging (package, instance, fragment)"),
+    closure: str = Query("full", description="Dependency closure (full or none)"),
+    lang: str | None = Query(None, description="Optional ISO 639-1 language code"),
+    multilingual: bool = Query(False, description="Emit secondary-language siblings in DDI-C 2.6"),
+    validate_output: bool = Query(
+        False, description="Run post-export validation (e.g. DDI-C 2.6 profile)"
+    ),
+    profile: str = Query("recommended", description="DDI-C 2.6 validation profile"),
+) -> Any:
+    """Export the resolved resource set and return it as a downloadable file response."""
+    from typing import Literal, cast
+
+    from django.http import HttpResponse
+
+    from fairwddi.exporter import export_metadata
+    from fairwddi.utils.urn import slugify
+
+    result = export_metadata(
+        spec,
+        target_format=format,
+        serialization=serialization,
+        packaging=cast(Literal["package", "instance", "fragment"], packaging),
+        closure=cast(Literal["full", "none"], closure),
+        lang=lang,
+        multilingual=multilingual,
+        validate_output=validate_output,
+        profile=profile,
+    )
+    filename = f"{slugify(spec, max_len=64)}{result.file_extension}"
+    response = HttpResponse(result.content, content_type=f"{result.media_type}; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
