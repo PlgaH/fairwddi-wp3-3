@@ -26,6 +26,9 @@ class SurveyItem(BaseModel):
     urn: str
     name: str
     title: str | None = None
+    external_ref: str | None = None
+    year: int | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
     variable_count: int = 0
     question_count: int = 0
     created_at: str | None = None

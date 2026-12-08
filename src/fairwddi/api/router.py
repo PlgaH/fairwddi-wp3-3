@@ -209,6 +209,9 @@ def list_surveys(request: Any) -> list[SurveyItem]:
                 urn=su.urn,
                 name=_extract_display_text(su.name) or su.urn,
                 title=title_str or None,
+                external_ref=su.external_ref,
+                year=su.year,
+                metadata=su.metadata if isinstance(su.metadata, dict) else {},
                 variable_count=var_count,
                 created_at=su.created_at.isoformat() if su.created_at else None,
             )

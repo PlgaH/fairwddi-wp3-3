@@ -5,6 +5,12 @@ All notable changes to `fairwddi-lifecycle` are documented in this file.
 ## [Unreleased] - 2026-12-06
 
 ### Added
+- **Minimal CLI Search (`fairwddi search`)**:
+  - Added `fairwddi.search.search_resources()` and `fairwddi search [QUERY] [-t/--type ...] [--origin ...] [--json] [--save-group ...]` with unbroken single-line URNs in console output.
+- **Rich Study-Level Metadata (`StudyUnit.metadata`)**:
+  - Added structured `StudyUnit.metadata` JSONB column backed by Pydantic v2 `StudyMetadata` (`citation`, `coverage`, `subjects`, `methodology`, `funding`, `access`, `purpose`, `notes`).
+  - Added DDI-C `<stdyDscr>` and DDI-L 3.3/4.0 `StudyUnit` metadata extractors wired into `fairwddi.importer.loader`, persisting `external_ref`, `year`, `description`, `metadata`, and `extended_attributes`.
+  - Enriched DDI-L 4.0, DDI-L 3.3, and DDI-C 2.6 exporters, `fairwddi search`, and `/api/surveys` with `StudyUnit.metadata`.
 - **Multi-Standard Metadata Export Engine (`fairwddi.exporter`)**:
   - Added unified `export_metadata()` entry point and bulk-hydrated `ExportBundle` with configurable transitive dependency closure (`--closure full|none`) and machine-readable `ExportManifest` audit reports.
   - **DDI-Lifecycle 4.0 (`ddil4` / `ddi-l@4.0`)**: Shared `ExportBundle -> model_4_0_rc1` assembler supporting `ResourcePackage` (default) and `DDIInstance` packaging in XML, JSON, and JSONL.

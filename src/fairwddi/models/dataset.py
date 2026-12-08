@@ -40,6 +40,15 @@ class StudyUnit(DDIResource):
         null=True,
         help_text="Multilingual study abstract/description as an array of objects.",
     )
+    metadata = models.JSONField(
+        default=dict,
+        blank=True,
+        null=True,
+        help_text=(
+            "Structured standard-agnostic study metadata JSONB "
+            "(citation, coverage, subjects, methodology, funding, access, purpose, notes)."
+        ),
+    )
     extended_attributes = models.JSONField(
         default=list,
         blank=True,

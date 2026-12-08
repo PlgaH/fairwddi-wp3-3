@@ -1611,6 +1611,102 @@ def harmonize_undo_cmd(
     )
 
 
+@app.command("search")
+def search_cmd(
+    query: str | None = typer.Argument(
+        None,
+        help="Optional case-insensitive text filter across URN, name, label, question text, etc.",
+    ),
+    resource_types: list[str] | None = typer.Option(
+        None,
+        "--type",
+        "-t",
+        help="Filter by DDI resource type (repeatable, e.g. -t QuestionItem -t Variable).",
+    ),
+    origin: str | None = typer.Option(
+        None,
+        "--origin",
+        help="Filter by resource origin ('imported', 'generated', 'instantiated').",
+    ),
+    limit: int = typer.Option(
+        50,
+        "--limit",
+        "-n",
+        help="Maximum number of results to return (0 for unlimited).",
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Output matching results as JSON.",
+    ),
+    save_group: str | None = typer.Option(
+        None,
+        "--save-group",
+        help="Optionally save matched URNs into a new reusable Group (group_type='search_result').",
+    ),
+    slug: str | None = typer.Option(
+        None,
+        "--slug",
+        help="Optional short slug when used with --save-group.",
+    ),
+) -> None:
+    """Search DDI resources in the database by resource type(s) and text."""
+    import json
+
+    configure_django_for_cli()
+    from fairwddi.search import search_resources
+
+    hits = search_resources(
+        query,
+        resource_types=resource_types,
+        origin=origin,
+        limit=limit,
+    )
+
+    if save_group:
+        if not hits:
+            console.print("[yellow]No matching resources found; group not created.[/yellow]")
+        else:
+            from fairwddi.groups.manager import create_search_result_group
+
+            filters: dict[str, Any] = {}
+            if resource_types:
+                filters["resource_types"] = list(resource_types)
+            if origin:
+                filters["origin"] = origin
+            grp = create_search_result_group(
+                name=save_group,
+                member_urns=[h.urn for h in hits],
+                query=query,
+                filters=filters or None,
+                slug=slug,
+            )
+            console.print(
+                f"[bold green]Saved {len(hits)} hit(s) to Group[/bold green] "
+                f"[cyan]group:{grp['slug']}[/cyan] ({grp['urn']})"
+            )
+
+    if as_json:
+        typer.echo(json.dumps([h.model_dump() for h in hits], indent=2, ensure_ascii=False))
+        return
+
+    if not hits:
+        console.print("[yellow]No matching resources found.[/yellow]")
+        return
+
+    table = Table(title=f"Search Results ({len(hits)})", border_style="cyan")
+    table.add_column("Type", style="bold magenta", no_wrap=True)
+    table.add_column("URN", style="cyan", no_wrap=True, overflow="ignore")
+    table.add_column("Name / Label", style="white")
+    table.add_column("Snippet", style="dim")
+    table.add_column("Origin", style="green", no_wrap=True)
+
+    for h in hits:
+        table.add_row(h.resource_type, h.urn, h.display_name, h.snippet, h.origin)
+
+    console.print(table, soft_wrap=True)
+
+
 @app.command("export")
 def export_cmd(
     spec: str = typer.Argument(
@@ -1669,7 +1765,15 @@ def export_cmd(
         None,
         "--output",
         "-o",
-        help="Destination file path (prints to stdout if omitted).",
+        help=(
+            "Destination file path (defaults to '<spec_slug><ext>' in current directory; "
+            "use '-' for stdout)."
+        ),
+    ),
+    stdout: bool = typer.Option(
+        False,
+        "--stdout",
+        help="Write exported content to stdout instead of saving to a file.",
     ),
     strict: bool = typer.Option(
         False,
@@ -1700,9 +1804,10 @@ def export_cmd(
     """Export database metadata to DDI-L 4.0, DDI-L 3.3, DDI-C 2.6, or DDI-CDI 1.1."""
     from typing import Literal, cast
 
-    from fairwddi.exporter import export_metadata
-
     configure_django_for_cli()
+    from fairwddi.exporter import export_metadata
+    from fairwddi.utils.urn import slugify
+
     if packaging not in ("package", "instance", "fragment"):
         console.print(
             f"[bold red]Export Error:[/bold red] Invalid --packaging '{packaging}'. "
@@ -1715,6 +1820,9 @@ def export_cmd(
             "Expected 'full' or 'none'."
         )
         raise typer.Exit(code=1)
+
+    write_to_stdout = stdout or (output is not None and str(output) == "-")
+    dest_path = None if write_to_stdout else output
 
     try:
         result = export_metadata(
@@ -1729,21 +1837,28 @@ def export_cmd(
             validate_output=validate,
             profile=profile,
             agency=agency,
-            output_path=output,
+            output_path=dest_path,
         )
     except Exception as exc:
         console.print(f"[bold red]Export Error:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
+    if not write_to_stdout and dest_path is None:
+        dest_path = Path(f"{slugify(spec.replace(':', '-'), max_len=64)}{result.file_extension}")
+        dest_path.write_text(result.content, encoding="utf-8")
+        result.output_path = str(dest_path)
+
     if manifest_out is not None:
         manifest_out.parent.mkdir(parents=True, exist_ok=True)
         manifest_out.write_text(result.manifest.model_dump_json(indent=2), encoding="utf-8")
 
-    if output is not None:
+    if write_to_stdout:
+        typer.echo(result.content, nl=False)
+    else:
         m = result.manifest
         console.print(
             f"[bold green]Exported {m.total_resources} resource(s)[/bold green] "
-            f"to [cyan]{output}[/cyan] "
+            f"to [cyan]{dest_path}[/cyan] "
             f"([dim]{m.target_format} / {m.serialization}"
             + (f" / {m.packaging}" if m.packaging else "")
             + "[/dim])"
@@ -1753,8 +1868,6 @@ def export_cmd(
                 f"[yellow]{len(m.issues)} diagnostic issue(s):[/yellow] "
                 + "; ".join(i.message for i in m.issues[:3])
             )
-    else:
-        typer.echo(result.content, nl=False)
 
 
 @app.command("serve")

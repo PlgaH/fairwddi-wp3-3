@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -70,6 +71,31 @@ def _to_user_attribute_pairs(ext_attrs: Any) -> list[m4.StandardKeyValuePairType
             )
         )
     return pairs
+
+
+def _to_cogs_date(raw: Any) -> m4.CogsDate | None:
+    """Parse an ISO-8601 date, year-month, or year string into ``m4.CogsDate``."""
+    if not raw:
+        return None
+    txt = str(raw).strip()
+    if not txt:
+        return None
+    try:
+        return m4.CogsDate(value=date.fromisoformat(txt[:10]))
+    except ValueError:
+        pass
+    parts = txt.split("-")
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        try:
+            return m4.CogsDate(value=m4.GYearMonth(year=int(parts[0]), month=int(parts[1])))
+        except Exception:
+            pass
+    if len(parts) == 1 and parts[0].isdigit() and len(parts[0]) == 4:
+        try:
+            return m4.CogsDate(value=m4.GYear(year=int(parts[0])))
+        except Exception:
+            pass
+    return None
 
 
 def _ident_kwargs(obj: Any) -> dict[str, Any]:
@@ -720,14 +746,190 @@ def assemble_ddi_lifecycle(
     # 11. StudyUnits (with ConceptualComponent / DataCollection / LogicalProduct modules)
     m4_studies: dict[str, m4.StudyUnit] = {}
     for urn, su in bundle.study_units.items():
+        meta = su.metadata if isinstance(su.metadata, dict) else {}
+        cit_meta = meta.get("citation") if isinstance(meta.get("citation"), dict) else {}
+        cov_meta = meta.get("coverage") if isinstance(meta.get("coverage"), dict) else {}
+        subj_meta = meta.get("subjects") if isinstance(meta.get("subjects"), dict) else {}
+
         title_ls = _to_lang_strings(
             su.title or su.name, default_lang=default_lang, filter_lang=filter_lang
         )
-        citation = m4.CitationType(title=title_ls) if title_ls else None
-        if su.external_ref and citation is not None:
-            citation.international_identifier = [
-                m4.InternationalIdentifierType(identifier_content=su.external_ref)
+        citation = m4.CitationType(title=title_ls) if title_ls else m4.CitationType()
+
+        if cit_meta.get("sub_titles"):
+            citation.sub_title = _to_lang_strings(
+                cit_meta["sub_titles"], default_lang=default_lang, filter_lang=filter_lang
+            )
+        if cit_meta.get("alternate_titles"):
+            citation.alternate_title = _to_lang_strings(
+                cit_meta["alternate_titles"], default_lang=default_lang, filter_lang=filter_lang
+            )
+        for cr in cit_meta.get("creators") or []:
+            if isinstance(cr, dict) and cr.get("name"):
+                citation.creator.append(
+                    m4.CreatorType(
+                        creator_name=m4.BibliographicNameType(
+                            name=[m4.LangString(language=default_lang, value=str(cr["name"]))],
+                            affiliation=cr.get("affiliation"),
+                        )
+                    )
+                )
+        for contrib in cit_meta.get("contributors") or []:
+            if isinstance(contrib, dict) and contrib.get("name"):
+                citation.contributor.append(
+                    m4.ContributorType(
+                        contributor_name=m4.BibliographicNameType(
+                            name=[m4.LangString(language=default_lang, value=str(contrib["name"]))],
+                            affiliation=contrib.get("affiliation"),
+                        )
+                    )
+                )
+        for pub in cit_meta.get("publishers") or []:
+            if isinstance(pub, dict) and pub.get("name"):
+                citation.publisher.append(
+                    m4.PublisherType(
+                        publisher_name=m4.BibliographicNameType(
+                            name=[m4.LangString(language=default_lang, value=str(pub["name"]))],
+                            affiliation=pub.get("affiliation"),
+                        )
+                    )
+                )
+        if cit_meta.get("publication_date"):
+            pub_date = _to_cogs_date(cit_meta["publication_date"])
+            if pub_date is not None:
+                citation.publication_date = m4.DateType(simple_date=pub_date)
+        if cit_meta.get("copyright"):
+            citation.copyright = [
+                m4.LangString(language=default_lang, value=str(cit_meta["copyright"]))
             ]
+
+        seen_ids: set[str] = set()
+        if su.external_ref:
+            seen_ids.add(su.external_ref)
+            citation.international_identifier.append(
+                m4.InternationalIdentifierType(identifier_content=su.external_ref)
+            )
+        for ident in cit_meta.get("identifiers") or []:
+            if isinstance(ident, dict) and ident.get("value"):
+                ival = str(ident["value"])
+                if ival not in seen_ids:
+                    seen_ids.add(ival)
+                    citation.international_identifier.append(
+                        m4.InternationalIdentifierType(
+                            identifier_content=ival,
+                            managing_agency=m4.CodeValueType(string_value=str(ident["agency"]))
+                            if ident.get("agency")
+                            else None,
+                        )
+                    )
+
+        series_stmts: list[m4.SeriesStatementType] = []
+        if cit_meta.get("series_name") or cit_meta.get("series_info"):
+            series_stmts.append(
+                m4.SeriesStatementType(
+                    series_name=[
+                        m4.LangString(language=default_lang, value=str(cit_meta["series_name"]))
+                    ]
+                    if cit_meta.get("series_name")
+                    else [],
+                    series_description=[
+                        m4.LangString(language=default_lang, value=str(cit_meta["series_info"]))
+                    ]
+                    if cit_meta.get("series_info")
+                    else [],
+                )
+            )
+
+        # Coverage (Temporal + Topical)
+        temp_covs: list[m4.TemporalCoverageType] = []
+        ref_dates: list[m4.ReferenceDateType] = []
+        for dr in (cov_meta.get("temporal") or []) + (cov_meta.get("collection_dates") or []):
+            if not isinstance(dr, dict):
+                continue
+            if dr.get("start") or dr.get("end"):
+                sd = _to_cogs_date(dr.get("start"))
+                ed = _to_cogs_date(dr.get("end"))
+                if sd or ed:
+                    ref_dates.append(m4.ReferenceDateType(start_date=sd, end_date=ed))
+            elif dr.get("date"):
+                d_val = _to_cogs_date(dr.get("date"))
+                if d_val is not None:
+                    ref_dates.append(m4.ReferenceDateType(simple_date=d_val))
+        if ref_dates:
+            temp_covs.append(
+                m4.TemporalCoverageType(
+                    **_synth_ident(su.agency, f"TemporalCoverage-{su.identifier}"),
+                    reference_date=ref_dates,
+                )
+            )
+
+        top_covs: list[m4.TopicalCoverageType] = []
+        kw_codes = [
+            m4.InternationalCodeValueType(
+                multilingual_string_value=m4.LangString(
+                    language=str(kw.get("lang") or default_lang),
+                    value=str(kw["term"]),
+                ),
+                controlled_vocabulary_name=kw.get("vocab"),
+            )
+            for kw in subj_meta.get("keywords") or []
+            if isinstance(kw, dict) and kw.get("term")
+        ]
+        subj_codes = [
+            m4.InternationalCodeValueType(
+                multilingual_string_value=m4.LangString(
+                    language=str(tc.get("lang") or default_lang),
+                    value=str(tc["term"]),
+                ),
+                controlled_vocabulary_name=tc.get("vocab"),
+            )
+            for tc in subj_meta.get("topics") or []
+            if isinstance(tc, dict) and tc.get("term")
+        ]
+        if kw_codes or subj_codes:
+            top_covs.append(
+                m4.TopicalCoverageType(
+                    **_synth_ident(su.agency, f"TopicalCoverage-{su.identifier}"),
+                    keyword=kw_codes,
+                    subject=subj_codes,
+                )
+            )
+
+        coverage_obj = (
+            m4.CoverageType(
+                temporal_coverage=temp_covs[0] if temp_covs else None,
+                topical_coverage=top_covs[0] if top_covs else None,
+            )
+            if (temp_covs or top_covs)
+            else None
+        )
+
+        funding_objs: list[m4.FundingInformationType] = []
+        for gr in meta.get("funding") or []:
+            if isinstance(gr, dict) and (gr.get("agency") or gr.get("grant_number")):
+                funding_objs.append(
+                    m4.FundingInformationType(
+                        grant_number=[str(gr["grant_number"])] if gr.get("grant_number") else [],
+                        description=[m4.LangString(language=default_lang, value=str(gr["agency"]))]
+                        if gr.get("agency")
+                        else [],
+                    )
+                )
+
+        analysis_units = [
+            m4.CodeValueType(string_value=str(au))
+            for au in cov_meta.get("analysis_units") or []
+            if au
+        ]
+        kind_of_data = [
+            m4.KindOfDataType(string_value=str(kd))
+            for kd in cov_meta.get("kind_of_data") or []
+            if kd
+        ]
+        purpose_ls = _to_lang_strings(
+            meta.get("purpose"), default_lang=default_lang, filter_lang=filter_lang
+        )
+
         uaps = _to_user_attribute_pairs(su.extended_attributes)
         if su.year is not None:
             uaps.append(
@@ -742,6 +944,12 @@ def assemble_ddi_lifecycle(
             abstract=_to_lang_strings(
                 su.description, default_lang=default_lang, filter_lang=filter_lang
             ),
+            purpose=purpose_ls,
+            series_statement=series_stmts,
+            funding_information=funding_objs,
+            coverage=coverage_obj,
+            analysis_unit=analysis_units,
+            kind_of_data=kind_of_data,
             physical_instance_reference=phys_by_study.get(urn, []),
             user_attribute_pair=uaps,
         )

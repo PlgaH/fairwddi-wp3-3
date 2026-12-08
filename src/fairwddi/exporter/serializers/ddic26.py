@@ -125,16 +125,298 @@ class DdiCodebook26Serializer:
             )
         )
 
-        # 2. stdyDscr
+        # 2. stdyDscr (enriched from StudyUnit.metadata when present)
+        meta = su.metadata if isinstance(su.metadata, dict) else {}
+        cit_meta = meta.get("citation") if isinstance(meta.get("citation"), dict) else {}
+        cov_meta = meta.get("coverage") if isinstance(meta.get("coverage"), dict) else {}
+        subj_meta = meta.get("subjects") if isinstance(meta.get("subjects"), dict) else {}
+        meth_meta = meta.get("methodology") if isinstance(meta.get("methodology"), dict) else {}
+        acc_meta = meta.get("access") if isinstance(meta.get("access"), dict) else {}
+
         id_nos = [ddic.IDNoType(content=su.urn, agency=su.agency, isPersistentIdentifier="true")]
-        if su.external_ref:
+        seen_id_vals: set[str] = {su.urn}
+        if su.external_ref and su.external_ref not in seen_id_vals:
+            seen_id_vals.add(su.external_ref)
             id_nos.append(ddic.IDNoType(content=su.external_ref, isPersistentIdentifier="true"))
+        for ident in cit_meta.get("identifiers") or []:
+            if isinstance(ident, dict) and ident.get("value"):
+                ival = str(ident["value"])
+                if ival not in seen_id_vals:
+                    seen_id_vals.add(ival)
+                    id_nos.append(ddic.IDNoType(content=ival, agency=ident.get("agency")))
+
+        sub_titls = [
+            ddic.simpleTextType(content=txt, xml_lang=lang)
+            for lang, txt in _pick_texts(
+                cit_meta.get("sub_titles"), primary_lang, multilingual=multilingual
+            )
+        ]
+        alt_titls = [
+            ddic.simpleTextType(content=txt, xml_lang=lang)
+            for lang, txt in _pick_texts(
+                cit_meta.get("alternate_titles"), primary_lang, multilingual=multilingual
+            )
+        ]
+
+        # rspStmt
+        auth_entys = [
+            ddic.AuthEntyType(content=str(cr["name"]), affiliation=cr.get("affiliation"))
+            for cr in cit_meta.get("creators") or []
+            if isinstance(cr, dict) and cr.get("name")
+        ]
+        oth_ids = [
+            ddic.othIdType(
+                content=str(co["name"]),
+                role=co.get("role"),
+                affiliation=co.get("affiliation"),
+            )
+            for co in cit_meta.get("contributors") or []
+            if isinstance(co, dict) and co.get("name")
+        ]
+        rsp_stmt = (
+            ddic.rspStmtType(AuthEnty=auth_entys, othId=oth_ids)
+            if (auth_entys or oth_ids)
+            else None
+        )
+
+        # prodStmt
+        producers = [
+            ddic.producerType(
+                content=str(p["name"]),
+                abbr=p.get("abbr"),
+                affiliation=p.get("affiliation"),
+            )
+            for p in cit_meta.get("publishers") or []
+            if isinstance(p, dict) and p.get("name")
+        ]
+        fund_ags = [
+            ddic.fundAgType(content=str(f["agency"]), abbr=f.get("abbr"))
+            for f in meta.get("funding") or []
+            if isinstance(f, dict) and f.get("agency")
+        ]
+        grant_nos = [
+            ddic.grantNoType(content=str(f["grant_number"]), agency=f.get("agency"))
+            for f in meta.get("funding") or []
+            if isinstance(f, dict) and f.get("grant_number")
+        ]
+        prod_dates = (
+            [
+                ddic.simpleTextAndDateType(
+                    content=str(cit_meta["publication_date"]),
+                    date=str(cit_meta["publication_date"]),
+                )
+            ]
+            if cit_meta.get("publication_date")
+            else []
+        )
+        copyrights = (
+            [ddic.simpleTextType(content=str(cit_meta["copyright"]))]
+            if cit_meta.get("copyright")
+            else []
+        )
+        prod_stmt = (
+            ddic.prodStmtType(
+                producer=producers,
+                prodDate=prod_dates,
+                copyright=copyrights,
+                fundAg=fund_ags,
+                grantNo=grant_nos,
+            )
+            if (producers or prod_dates or copyrights or fund_ags or grant_nos)
+            else None
+        )
+
+        # distStmt & serStmt
+        distrbtrs = [
+            ddic.distrbtrType(content=str(d["name"]), abbr=d.get("abbr"))
+            for d in cit_meta.get("distributors") or []
+            if isinstance(d, dict) and d.get("name")
+        ]
+        dist_stmt = ddic.distStmtType(distrbtr=distrbtrs) if distrbtrs else None
+
+        ser_stmts = (
+            [
+                ddic.serStmtType(
+                    serName=[ddic.serNameType(content=str(cit_meta["series_name"]))]
+                    if cit_meta.get("series_name")
+                    else [],
+                    serInfo=[ddic.simpleTextType(content=str(cit_meta["series_info"]))]
+                    if cit_meta.get("series_info")
+                    else [],
+                )
+            ]
+            if (cit_meta.get("series_name") or cit_meta.get("series_info"))
+            else []
+        )
+        bibl_cits = (
+            [ddic.biblCitType(content=str(cit_meta["bibliographic_citation"]))]
+            if cit_meta.get("bibliographic_citation")
+            else []
+        )
+
+        # stdyInfo (subject, abstract, sumDscr)
+        keywords = [
+            ddic.keywordType(
+                content=str(kw["term"]),
+                vocab=kw.get("vocab"),
+                vocabUri=kw.get("vocab_uri"),
+            )
+            for kw in subj_meta.get("keywords") or []
+            if isinstance(kw, dict) and kw.get("term")
+        ]
+        topics = [
+            ddic.topcClasType(
+                content=str(tc["term"]),
+                vocab=tc.get("vocab"),
+                vocabUri=tc.get("vocab_uri"),
+            )
+            for tc in subj_meta.get("topics") or []
+            if isinstance(tc, dict) and tc.get("term")
+        ]
+        subjects = (
+            [ddic.subjectType(keyword=keywords, topcClas=topics)] if (keywords or topics) else []
+        )
 
         abstracts = [
             ddic.abstractType(content=txt, xml_lang=lang)
             for lang, txt in _pick_texts(su.description, primary_lang, multilingual=multilingual)
         ]
-        stdy_info = ddic.stdyInfoType(abstract=abstracts) if abstracts else None
+
+        time_prds = [
+            ddic.timePrdType(
+                content=str(tp.get("date") or tp.get("start") or ""),
+                date=str(tp.get("date") or tp.get("start") or ""),
+                event=tp.get("event"),
+            )
+            for tp in cov_meta.get("temporal") or []
+            if isinstance(tp, dict) and (tp.get("date") or tp.get("start"))
+        ]
+        coll_dates = [
+            ddic.collDateType(
+                content=str(cd.get("date") or cd.get("start") or ""),
+                date=str(cd.get("date") or cd.get("start") or ""),
+                event=cd.get("event"),
+            )
+            for cd in cov_meta.get("collection_dates") or []
+            if isinstance(cd, dict) and (cd.get("date") or cd.get("start"))
+        ]
+        nations = [
+            ddic.nationType(content=str(n["name"]), abbr=n.get("abbr"))
+            for n in cov_meta.get("nations") or []
+            if isinstance(n, dict) and n.get("name")
+        ]
+        geog_covers = [
+            ddic.conceptualTextType(content=str(g))
+            for g in cov_meta.get("geographic_coverage") or []
+            if g
+        ]
+        geog_units = [
+            ddic.conceptualTextType(content=str(g))
+            for g in cov_meta.get("geographic_unit") or []
+            if g
+        ]
+        anly_units = [
+            ddic.anlyUnitType(content=str(a)) for a in cov_meta.get("analysis_units") or [] if a
+        ]
+        universes = [
+            ddic.universeType(content=txt, xml_lang=lang)
+            for lang, txt in _pick_texts(
+                cov_meta.get("universe"), primary_lang, multilingual=multilingual
+            )
+        ]
+        data_kinds = [
+            ddic.dataKindType(content=str(d)) for d in cov_meta.get("kind_of_data") or [] if d
+        ]
+        sum_dscrs = (
+            [
+                ddic.sumDscrType(
+                    timePrd=time_prds,
+                    collDate=coll_dates,
+                    nation=nations,
+                    geogCover=geog_covers,
+                    geogUnit=geog_units,
+                    anlyUnit=anly_units,
+                    universe=universes,
+                    dataKind=data_kinds,
+                )
+            ]
+            if any(
+                (
+                    time_prds,
+                    coll_dates,
+                    nations,
+                    geog_covers,
+                    geog_units,
+                    anly_units,
+                    universes,
+                    data_kinds,
+                )
+            )
+            else []
+        )
+
+        stdy_info = (
+            ddic.stdyInfoType(subject=subjects, abstract=abstracts, sumDscr=sum_dscrs)
+            if (subjects or abstracts or sum_dscrs)
+            else None
+        )
+
+        # method & dataAccs
+        time_meths = [
+            ddic.timeMethType(content=str(t)) for t in meth_meta.get("time_method") or [] if t
+        ]
+        data_collectors = [
+            ddic.dataCollectorType(content=str(c["name"]))
+            for c in meth_meta.get("data_collector") or []
+            if isinstance(c, dict) and c.get("name")
+        ]
+        samp_procs = [
+            ddic.conceptualTextType(content=str(s))
+            for s in meth_meta.get("sampling_procedure") or []
+            if s
+        ]
+        coll_modes = [
+            ddic.conceptualTextType(content=str(m))
+            for m in meth_meta.get("collection_mode") or []
+            if m
+        ]
+        weights = [
+            ddic.simpleTextType(content=str(w)) for w in meth_meta.get("weighting") or [] if w
+        ]
+        methods = (
+            [
+                ddic.methodType(
+                    dataColl=[
+                        ddic.dataCollType(
+                            timeMeth=time_meths,
+                            dataCollector=data_collectors,
+                            sampProc=samp_procs,
+                            collMode=coll_modes,
+                            weight=weights,
+                        )
+                    ]
+                )
+            ]
+            if any((time_meths, data_collectors, samp_procs, coll_modes, weights))
+            else []
+        )
+
+        conditions = [
+            ddic.simpleTextType(content=str(c))
+            for c in acc_meta.get("access_conditions") or []
+            if c
+        ]
+        cit_reqs = (
+            [ddic.simpleTextType(content=str(acc_meta["citation_requirement"]))]
+            if acc_meta.get("citation_requirement")
+            else []
+        )
+        data_accs = (
+            [ddic.dataAccsType(useStmt=[ddic.useStmtType(conditions=conditions, citReq=cit_reqs)])]
+            if (conditions or cit_reqs)
+            else []
+        )
+        notes = [ddic.notesType(content=str(n)) for n in meta.get("notes") or [] if n]
 
         stdy_dscr = ddic.stdyDscrType(
             id=_xml_id("STDY", su.identifier, 1),
@@ -143,12 +425,22 @@ class DdiCodebook26Serializer:
                 ddic.citationType(
                     titlStmt=ddic.titlStmtType(
                         titl=ddic.simpleTextType(content=primary_title),
+                        subTitl=sub_titls,
+                        altTitl=alt_titls,
                         parTitl=par_titles,
                         IDNo=id_nos,
-                    )
+                    ),
+                    rspStmt=rsp_stmt,
+                    prodStmt=prod_stmt,
+                    distStmt=dist_stmt,
+                    serStmt=ser_stmts,
+                    biblCit=bibl_cits,
                 )
             ],
             stdyInfo=[stdy_info] if stdy_info is not None else [],
+            method=methods,
+            dataAccs=data_accs,
+            notes=notes,
         )
 
         # 3. fileDscr

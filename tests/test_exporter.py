@@ -453,3 +453,18 @@ def test_cli_export_command(sample_bank, tmp_path, monkeypatch):
     manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
     assert manifest_data["target_format"] == "ddi-l@3.3"
     assert manifest_data["packaging"] == "package"
+
+    # Default (no --output) saves to a derived file in cwd instead of dumping to console
+    monkeypatch.chdir(tmp_path)
+    res_default = runner.invoke(app, ["export", "group:trust-search", "--format", "ddil4"])
+    assert res_default.exit_code == 0, res_default.output
+    expected_file = tmp_path / "group-trust-search.ddi4.xml"
+    assert expected_file.exists()
+    assert "Exported" in res_default.output
+
+    # Explicit --stdout writes XML to console
+    res_stdout = runner.invoke(
+        app, ["export", "group:trust-search", "--format", "ddil4", "--stdout"]
+    )
+    assert res_stdout.exit_code == 0, res_stdout.output
+    assert "ItemContainer" in res_stdout.output

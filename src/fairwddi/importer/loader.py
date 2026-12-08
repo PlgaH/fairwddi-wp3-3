@@ -632,8 +632,15 @@ def _normalize_node(
 
     citation_ml = None
     abstract_ml = None
+    study_external_ref = None
+    study_year = None
+    study_metadata: dict[str, Any] = {}
     if resource_type == "StudyUnit":
+        from fairwddi.importer.study_metadata import extract_study_metadata
+
         cit = raw_value.get("Citation") or raw_value.get("stdyDscr", {}).get("citation", {})
+        if isinstance(cit, list) and cit:
+            cit = cit[0]
         if isinstance(cit, dict):
             title_ml = _extract_multilingual(
                 cit.get("Title") or cit.get("titlStmt", {}).get("titl")
@@ -645,6 +652,11 @@ def _normalize_node(
                     name_ml = title_ml
                     name_str = str(next(iter(title_ml.values())))[:255]
         abstract_ml = _extract_multilingual(raw_value.get("Abstract"))
+        study_external_ref, study_year, study_metadata, ddic_abstract = extract_study_metadata(
+            raw_value
+        )
+        if ddic_abstract and not abstract_ml:
+            abstract_ml = ddic_abstract
 
     hash_fields: dict[str, Any] = {
         "name": name_str,
@@ -697,6 +709,9 @@ def _normalize_node(
         "frequencies": frequencies,
         "citation": citation_ml,
         "abstract": abstract_ml,
+        "study_external_ref": study_external_ref,
+        "study_year": study_year,
+        "study_metadata": study_metadata,
         "user_attributes": uaps,
         "hashes": hashes,
     }
@@ -1299,11 +1314,18 @@ def execute_import(
                 "StudyUnit", node.raw_urn, norm["canonical_urn"], norm["hashes"], node.raw_value
             )
             if status == "create":
+                ext_ref_val = norm.get("study_external_ref")
+                if ext_ref_val and StudyUnit.objects.filter(external_ref=ext_ref_val).exists():
+                    ext_ref_val = None
                 primary_study = StudyUnit.objects.create(
                     urn=c_urn,
                     name=norm["name_ml"] or norm["name"],
                     title=norm["label"] or norm["citation"],
+                    external_ref=ext_ref_val,
+                    year=norm.get("study_year"),
                     description=norm["description"] or norm["abstract"],
+                    metadata=norm.get("study_metadata") or {},
+                    extended_attributes=norm.get("user_attribute_pairs") or [],
                     hashes=norm["hashes"],
                     origin="imported",
                 )

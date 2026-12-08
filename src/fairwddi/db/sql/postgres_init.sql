@@ -297,6 +297,7 @@ CREATE TABLE IF NOT EXISTS request_ddi_studyunit (
     external_ref VARCHAR(512) UNIQUE,
     year INTEGER,
     description JSONB DEFAULT '[]'::jsonb,
+    metadata JSONB DEFAULT '{}'::jsonb,
     hashes JSONB DEFAULT '{}'::jsonb,
     extended_attributes JSONB DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

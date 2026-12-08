@@ -351,6 +351,143 @@ class InstrumentQuestionSchema(BaseModel):
 # ============================================================================
 
 
+class StudyAgentEntry(BaseModel):
+    """Creator, contributor, publisher, or distributor entry."""
+
+    name: str
+    affiliation: str | None = None
+    role: str | None = None
+    abbr: str | None = None
+
+
+class StudyIdentifierEntry(BaseModel):
+    """Persistent or agency study identifier (DOI, ARK, Handle, agency ID)."""
+
+    value: str
+    agency: str | None = None
+    scheme: str | None = None
+
+
+class StudyKeywordEntry(BaseModel):
+    """Keyword or topic classification entry with optional controlled vocabulary."""
+
+    term: str
+    lang: str | None = None
+    vocab: str | None = None
+    vocab_uri: str | None = None
+
+
+class StudyGrantEntry(BaseModel):
+    """Funding agency and optional grant number."""
+
+    agency: str
+    abbr: str | None = None
+    grant_number: str | None = None
+
+
+class StudyDateRange(BaseModel):
+    """Temporal or data collection date / date range."""
+
+    start: str | None = None
+    end: str | None = None
+    event: str | None = None
+    date: str | None = None
+
+
+class StudyNationEntry(BaseModel):
+    """Country / nation coverage entry with optional ISO 3166 abbreviation."""
+
+    name: str
+    abbr: str | None = None
+
+
+class StudyCitationMetadata(BaseModel):
+    """Study bibliographic citation details."""
+
+    sub_titles: list[dict[str, str]] = Field(default_factory=list)
+    alternate_titles: list[dict[str, str]] = Field(default_factory=list)
+    creators: list[StudyAgentEntry] = Field(default_factory=list)
+    contributors: list[StudyAgentEntry] = Field(default_factory=list)
+    publishers: list[StudyAgentEntry] = Field(default_factory=list)
+    distributors: list[StudyAgentEntry] = Field(default_factory=list)
+    publication_date: str | None = None
+    copyright: str | None = None
+    bibliographic_citation: str | None = None
+    identifiers: list[StudyIdentifierEntry] = Field(default_factory=list)
+    series_name: str | None = None
+    series_info: str | None = None
+
+
+class StudyCoverageMetadata(BaseModel):
+    """Temporal, spatial, universe, and analytical coverage."""
+
+    temporal: list[StudyDateRange] = Field(default_factory=list)
+    collection_dates: list[StudyDateRange] = Field(default_factory=list)
+    nations: list[StudyNationEntry] = Field(default_factory=list)
+    geographic_coverage: list[str] = Field(default_factory=list)
+    geographic_unit: list[str] = Field(default_factory=list)
+    universe: list[dict[str, str]] = Field(default_factory=list)
+    analysis_units: list[str] = Field(default_factory=list)
+    kind_of_data: list[str] = Field(default_factory=list)
+
+
+class StudySubjectsMetadata(BaseModel):
+    """Topical classifications and keywords."""
+
+    keywords: list[StudyKeywordEntry] = Field(default_factory=list)
+    topics: list[StudyKeywordEntry] = Field(default_factory=list)
+
+
+class StudyMethodologyMetadata(BaseModel):
+    """Data collection and sampling methodology."""
+
+    time_method: list[str] = Field(default_factory=list)
+    sampling_procedure: list[str] = Field(default_factory=list)
+    collection_mode: list[str] = Field(default_factory=list)
+    data_collector: list[StudyAgentEntry] = Field(default_factory=list)
+    weighting: list[str] = Field(default_factory=list)
+
+
+class StudyAccessMetadata(BaseModel):
+    """Access conditions, license, and embargo."""
+
+    license: str | None = None
+    access_conditions: list[str] = Field(default_factory=list)
+    citation_requirement: str | None = None
+    embargo: str | None = None
+
+
+class StudyMetadata(BaseModel):
+    """Standard-agnostic structured metadata stored in ``StudyUnit.metadata`` JSONB."""
+
+    citation: StudyCitationMetadata = Field(default_factory=StudyCitationMetadata)
+    coverage: StudyCoverageMetadata = Field(default_factory=StudyCoverageMetadata)
+    subjects: StudySubjectsMetadata = Field(default_factory=StudySubjectsMetadata)
+    methodology: StudyMethodologyMetadata = Field(default_factory=StudyMethodologyMetadata)
+    funding: list[StudyGrantEntry] = Field(default_factory=list)
+    access: StudyAccessMetadata = Field(default_factory=StudyAccessMetadata)
+    purpose: list[dict[str, str]] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    related_materials: list[str] = Field(default_factory=list)
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+    def to_compact_dict(self) -> dict[str, Any]:
+        """Serialize omitting empty sections so JSONB stays clean and compact."""
+        raw = self.model_dump(exclude_none=True)
+
+        def _prune(obj: Any) -> Any:
+            if isinstance(obj, dict):
+                cleaned = {k: _prune(v) for k, v in obj.items()}
+                return {k: v for k, v in cleaned.items() if v not in (None, "", [], {})}
+            if isinstance(obj, list):
+                cleaned_list = [_prune(item) for item in obj]
+                return [item for item in cleaned_list if item not in (None, "", [], {})]
+            return obj
+
+        pruned = _prune(raw)
+        return pruned if isinstance(pruned, dict) else {}
+
+
 class StudyUnitSchema(DDIResourceSchema):
     """Schema for StudyUnit (survey wave dataset)."""
 
@@ -359,6 +496,10 @@ class StudyUnitSchema(DDIResourceSchema):
     external_ref: str | None = Field(default=None, description="External reference or DOI.")
     year: int | None = Field(default=None, description="Survey year.")
     description: MultilingualText | None = Field(default=None, description="Multilingual abstract.")
+    metadata: StudyMetadata | dict[str, Any] = Field(
+        default_factory=dict,
+        description="Structured standard-agnostic study metadata JSONB.",
+    )
     extended_attributes: list[dict[str, Any]] = Field(
         default_factory=list, description="Extensible attributes list of objects."
     )

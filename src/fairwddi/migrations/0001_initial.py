@@ -701,6 +701,18 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
+                    "metadata",
+                    models.JSONField(
+                        blank=True,
+                        default=dict,
+                        help_text=(
+                            "Structured standard-agnostic study metadata JSONB "
+                            "(citation, coverage, subjects, methodology, funding, access, purpose, notes)."
+                        ),
+                        null=True,
+                    ),
+                ),
+                (
                     "extended_attributes",
                     models.JSONField(
                         blank=True,
