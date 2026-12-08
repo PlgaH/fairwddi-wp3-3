@@ -60,7 +60,7 @@ from fairwddi.models import (
 
 api = NinjaAPI(
     title="FAIRwDDI Question Bank API",
-    version="0.1.0",
+    version="0.1.1",
     description="DDI-Lifecycle 4.0 / CDI Question Bank, Variable Cascade & Harmonization API",
     urls_namespace="fairwddi_api",
 )

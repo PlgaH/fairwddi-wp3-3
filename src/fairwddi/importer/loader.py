@@ -1313,8 +1313,54 @@ def execute_import(
             status, c_urn = _register_or_check(
                 "StudyUnit", node.raw_urn, norm["canonical_urn"], norm["hashes"], node.raw_value
             )
+
+            # Resolve rich StudyUnit metadata (including linked Universe/DataCollection/
+            # Methodology/OtherMaterial/Organization items) for both create and reuse enrichment
+            ext_ref_val = norm.get("study_external_ref")
+            year_val = norm.get("study_year")
+            meta_val = norm.get("study_metadata") or {}
+
+            from fairwddi.importer.study_metadata import (
+                extract_study_metadata_from_ddil,
+                load_sibling_ddic_study_metadata,
+                merge_study_metadata,
+            )
+
+            if "stdyDscr" not in node.raw_value:
+                related_by_urn: dict[str, dict[str, Any]] = {}
+                for rel_type in (
+                    "Universe",
+                    "DataCollection",
+                    "Methodology",
+                    "OtherMaterial",
+                    "Organization",
+                ):
+                    for rel_node in nodes_by_type.get(rel_type, []):
+                        if isinstance(rel_node.raw_value, dict):
+                            u_key = rel_node.raw_value.get("URN") or rel_node.raw_urn
+                            if u_key:
+                                related_by_urn[str(u_key)] = rel_node.raw_value
+                if related_by_urn:
+                    r_ext, r_year, r_meta = extract_study_metadata_from_ddil(
+                        node.raw_value, related_items_by_urn=related_by_urn
+                    )
+                    meta_val = merge_study_metadata(meta_val, r_meta)
+                    if not ext_ref_val and r_ext:
+                        ext_ref_val = r_ext
+                    if year_val is None and r_year is not None:
+                        year_val = r_year
+
+            # Fallback for legacy pre-f1cd4bc4 .ddi40.* artifacts: enrich from sibling .ddic.xml
+            if not meta_val.get("coverage") and not meta_val.get("subjects"):
+                sib_ext_ref, sib_year, sib_meta = load_sibling_ddic_study_metadata(src_path)
+                if sib_meta:
+                    meta_val = merge_study_metadata(meta_val, sib_meta)
+                if not ext_ref_val and sib_ext_ref:
+                    ext_ref_val = sib_ext_ref
+                if year_val is None and sib_year is not None:
+                    year_val = sib_year
+
             if status == "create":
-                ext_ref_val = norm.get("study_external_ref")
                 if ext_ref_val and StudyUnit.objects.filter(external_ref=ext_ref_val).exists():
                     ext_ref_val = None
                 primary_study = StudyUnit.objects.create(
@@ -1322,9 +1368,9 @@ def execute_import(
                     name=norm["name_ml"] or norm["name"],
                     title=norm["label"] or norm["citation"],
                     external_ref=ext_ref_val,
-                    year=norm.get("study_year"),
+                    year=year_val,
                     description=norm["description"] or norm["abstract"],
-                    metadata=norm.get("study_metadata") or {},
+                    metadata=meta_val,
                     extended_attributes=norm.get("user_attribute_pairs") or [],
                     hashes=norm["hashes"],
                     origin="imported",
@@ -1332,7 +1378,29 @@ def execute_import(
                 created_urns.append(c_urn)
                 _inc("StudyUnit")
             else:
-                primary_study = StudyUnit.objects.filter(urn=c_urn).first() or primary_study
+                existing_su = StudyUnit.objects.filter(urn=c_urn).first()
+                if existing_su is not None:
+                    update_fields: list[str] = []
+                    merged_meta = merge_study_metadata(
+                        existing_su.metadata if isinstance(existing_su.metadata, dict) else {},
+                        meta_val,
+                    )
+                    if merged_meta and merged_meta != (existing_su.metadata or {}):
+                        existing_su.metadata = merged_meta
+                        update_fields.append("metadata")
+                    if (
+                        not existing_su.external_ref
+                        and ext_ref_val
+                        and not StudyUnit.objects.filter(external_ref=ext_ref_val).exists()
+                    ):
+                        existing_su.external_ref = ext_ref_val
+                        update_fields.append("external_ref")
+                    if existing_su.year is None and year_val is not None:
+                        existing_su.year = year_val
+                        update_fields.append("year")
+                    if update_fields:
+                        existing_su.save(update_fields=[*update_fields, "updated_at"])
+                    primary_study = existing_su
 
             pi_node_urns = {
                 _normalize_node("PhysicalInstance", p.raw_urn, p.raw_value)["canonical_urn"]
@@ -2046,6 +2114,7 @@ def undo_import(batch_id: int) -> dict[str, Any]:
         raise ValueError(f"IngestBatch #{batch_id} does not exist.")
 
     created_urns = list(batch.created_urns or [])
+    reused_urns_set = set(batch.reused_urns or [])
     opts = batch.options or {}
     quarantine_ids = list(opts.get("quarantine_ids", []))
     created_urns_set = set(created_urns)
@@ -2053,6 +2122,14 @@ def undo_import(batch_id: int) -> dict[str, Any]:
     with transaction.atomic():
         if quarantine_ids:
             MetadataQuarantine.objects.filter(id__in=quarantine_ids).delete()
+
+        # Remove StudyInstrument links created by this batch between a reused StudyUnit
+        # and a newly-created Instrument before running external-reference checks
+        if created_urns_set and reused_urns_set:
+            StudyInstrument.objects.filter(
+                study_unit_id__in=reused_urns_set,
+                instrument_id__in=created_urns_set,
+            ).delete()
 
         # Verify zero external references exist to any imported resource in created_urns
         if created_urns_set:

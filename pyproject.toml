@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fairwddi"
-version = "0.1.0"
+version = "0.1.1"
 description = "FAIR DDI-Lifecycle package for social science question bank interoperability"
 readme = "README.md"
 requires-python = ">=3.12"

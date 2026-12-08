@@ -417,6 +417,14 @@ class DdiCodebook26Serializer:
             else []
         )
         notes = [ddic.notesType(content=str(n)) for n in meta.get("notes") or [] if n]
+        rel_mat_items = [
+            ddic.materialReferenceType(content=str(rm))
+            for rm in meta.get("related_materials") or []
+            if rm
+        ]
+        othr_stdy_mats = (
+            [ddic.othrStdyMatType(relStdy=rel_mat_items)] if rel_mat_items else []
+        )
 
         stdy_dscr = ddic.stdyDscrType(
             id=_xml_id("STDY", su.identifier, 1),
@@ -440,6 +448,7 @@ class DdiCodebook26Serializer:
             stdyInfo=[stdy_info] if stdy_info is not None else [],
             method=methods,
             dataAccs=data_accs,
+            othrStdyMat=othr_stdy_mats,
             notes=notes,
         )
 

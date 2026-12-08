@@ -8,6 +8,7 @@ derived ``external_ref`` (DOI / persistent identifier) and ``year``.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from fairwddi.schemas.entities import (
@@ -45,12 +46,16 @@ def _text_of(val: Any) -> str:
         return ""
     if isinstance(val, dict):
         for key in (
+            "@value",
+            "MultilingualStringValue",
             "content",
             "#text",
             "value",
             "Value",
             "StringValue",
             "string_value",
+            "Name",
+            "name",
             "SimpleDate",
             "StartDate",
             "IdentifierContent",
@@ -59,6 +64,7 @@ def _text_of(val: Any) -> str:
             "ContributorName",
             "AgencyName",
             "OrganizationName",
+            "Description",
         ):
             if key in val and val[key] is not None:
                 txt = _text_of(val[key])
@@ -73,7 +79,15 @@ def _text_of(val: Any) -> str:
 
 def _lang_of(val: Any) -> str | None:
     if isinstance(val, dict):
-        for k in ("xml_lang", "xml:lang", "@xml:lang", "lang", "language", "Language"):
+        for k in (
+            "@language",
+            "xml_lang",
+            "xml:lang",
+            "@xml:lang",
+            "lang",
+            "language",
+            "Language",
+        ):
             if val.get(k):
                 return str(val[k]).strip()
     return None
@@ -87,8 +101,8 @@ def _extract_ml_entries(val: Any) -> list[dict[str, str]]:
     if isinstance(val, str) and val.strip():
         return [{"lang": "en", "value": val.strip()}]
     if isinstance(val, dict):
-        # DDI 4 LangString dict: {"fr": "...", "en": "..."} or {"language": "fr", "value": "..."}
-        if "value" in val or "content" in val or "#text" in val:
+        # DDI 4 LangString dict: {"@language": "fr", "@value": "..."} or {"value": "..."}
+        if "@value" in val or "value" in val or "content" in val or "#text" in val:
             txt = _text_of(val)
             if txt:
                 entries.append({"lang": _lang_of(val) or "en", "value": txt})
@@ -101,6 +115,35 @@ def _extract_ml_entries(val: Any) -> list[dict[str, str]]:
         for item in val:
             entries.extend(_extract_ml_entries(item))
     return entries
+
+
+def _format_cogs_date(val: Any) -> str | None:
+    """Format a COGS DDI 4.0 date dict (``Date``, ``GYearMonth``, ``GYear``) or string."""
+    if val is None:
+        return None
+    if isinstance(val, str):
+        return val.strip() or None
+    if isinstance(val, dict):
+        if "Date" in val and val["Date"]:
+            return str(val["Date"]).strip()
+        if "DateTime" in val and val["DateTime"]:
+            return str(val["DateTime"]).strip()
+        if "GYearMonth" in val and isinstance(val["GYearMonth"], dict):
+            ym = val["GYearMonth"]
+            y, m = ym.get("Year"), ym.get("Month")
+            if y is not None and m is not None:
+                return f"{int(y):04d}-{int(m):02d}"
+        if "GYear" in val and isinstance(val["GYear"], dict):
+            y = val["GYear"].get("Year")
+            if y is not None:
+                return f"{int(y):04d}"
+        for key in ("SimpleDate", "simple_date", "StartDate", "start_date", "EndDate", "end_date"):
+            if key in val and val[key] is not None:
+                res = _format_cogs_date(val[key])
+                if res:
+                    return res
+    txt = _text_of(val)
+    return txt or None
 
 
 def _first_year(*candidates: str | None) -> int | None:
@@ -437,9 +480,17 @@ def extract_study_metadata_from_ddic(
 
 def extract_study_metadata_from_ddil(
     raw_value: dict[str, Any],
+    *,
+    related_items_by_urn: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[str | None, int | None, dict[str, Any]]:
-    """Extract ``(external_ref, year, compact_metadata_dict)`` from a DDI-L 3.3/4.0 StudyUnit."""
+    """Extract ``(external_ref, year, compact_metadata_dict)`` from a DDI-L 3.3/4.0 StudyUnit.
+
+    When ``related_items_by_urn`` is provided, also resolves linked ``Universe``,
+    ``DataCollection``, ``Methodology``, ``OtherMaterial``, and ``Organization`` items
+    from the same DDI-L document.
+    """
     meta = StudyMetadata()
+    rel = related_items_by_urn or {}
 
     cit = raw_value.get("Citation") or raw_value.get("citation") or {}
     if isinstance(cit, dict):
@@ -448,16 +499,36 @@ def extract_study_metadata_from_ddil(
         for creator in _as_list(cit.get("Creator") or cit.get("creator")):
             name = _text_of(creator)
             if name:
-                meta.citation.creators.append(StudyAgentEntry(name=name))
+                aff = (
+                    creator.get("CreatorName", {}).get("Affiliation")
+                    if isinstance(creator, dict) and isinstance(creator.get("CreatorName"), dict)
+                    else None
+                )
+                meta.citation.creators.append(StudyAgentEntry(name=name, affiliation=aff))
         for contrib in _as_list(cit.get("Contributor") or cit.get("contributor")):
             name = _text_of(contrib)
             if name:
-                meta.citation.contributors.append(StudyAgentEntry(name=name))
+                role = (
+                    _text_of(contrib.get("ContributorRole") or contrib.get("contributor_role"))
+                    or None
+                    if isinstance(contrib, dict)
+                    else None
+                )
+                meta.citation.contributors.append(StudyAgentEntry(name=name, role=role))
         for pub in _as_list(cit.get("Publisher") or cit.get("publisher")):
             name = _text_of(pub)
             if name:
-                meta.citation.publishers.append(StudyAgentEntry(name=name))
-        pdate = _text_of(cit.get("PublicationDate") or cit.get("publication_date"))
+                role = (
+                    _text_of(pub.get("PublisherRole") or pub.get("publisher_role")) or None
+                    if isinstance(pub, dict)
+                    else None
+                )
+                entry = StudyAgentEntry(name=name, role=role)
+                if role and role.lower() == "distributor":
+                    meta.citation.distributors.append(entry)
+                else:
+                    meta.citation.publishers.append(entry)
+        pdate = _format_cogs_date(cit.get("PublicationDate") or cit.get("publication_date"))
         if pdate:
             meta.citation.publication_date = pdate
         cpr = _text_of(cit.get("Copyright") or cit.get("copyright"))
@@ -471,14 +542,15 @@ def extract_study_metadata_from_ddil(
         ):
             val = _text_of(ident)
             if val:
+                agency_raw = (
+                    ident.get("ManagingAgency") or ident.get("managing_agency")
+                    if isinstance(ident, dict)
+                    else None
+                )
                 meta.citation.identifiers.append(
                     StudyIdentifierEntry(
                         value=val,
-                        agency=(
-                            ident.get("ManagingAgency") or ident.get("managing_agency")
-                            if isinstance(ident, dict)
-                            else None
-                        ),
+                        agency=_text_of(agency_raw) or None,
                     )
                 )
 
@@ -499,31 +571,68 @@ def extract_study_metadata_from_ddil(
             if isinstance(tc, dict):
                 for rd in _as_list(tc.get("ReferenceDate") or tc.get("reference_date")):
                     if isinstance(rd, dict):
-                        start = _text_of(rd.get("StartDate") or rd.get("start_date")) or None
-                        end = _text_of(rd.get("EndDate") or rd.get("end_date")) or None
-                        simple = _text_of(rd.get("SimpleDate") or rd.get("simple_date")) or None
+                        start = _format_cogs_date(rd.get("StartDate") or rd.get("start_date"))
+                        end = _format_cogs_date(rd.get("EndDate") or rd.get("end_date"))
+                        simple = _format_cogs_date(rd.get("SimpleDate") or rd.get("simple_date"))
                         if start or end or simple:
                             meta.coverage.temporal.append(
                                 StudyDateRange(start=start, end=end, date=simple)
                             )
         for sc in _as_list(cov.get("SpatialCoverage") or cov.get("spatial_coverage")):
             if isinstance(sc, dict):
-                desc = _text_of(sc.get("Description") or sc.get("description"))
-                if desc:
-                    meta.coverage.geographic_coverage.append(desc)
+                for desc_item in _as_list(sc.get("Description") or sc.get("description")):
+                    desc = _text_of(desc_item)
+                    if desc:
+                        meta.coverage.geographic_coverage.append(desc)
         for top in _as_list(cov.get("TopicalCoverage") or cov.get("topical_coverage")):
             if isinstance(top, dict):
                 for kw in _as_list(top.get("Keyword") or top.get("keyword")):
                     term = _text_of(kw)
                     if term:
+                        ml_inner = (
+                            kw.get("MultilingualStringValue") if isinstance(kw, dict) else None
+                        )
                         meta.subjects.keywords.append(
-                            StudyKeywordEntry(term=term, lang=_lang_of(kw))
+                            StudyKeywordEntry(
+                                term=term,
+                                lang=_lang_of(ml_inner) or _lang_of(kw),
+                                vocab=(
+                                    kw.get("ControlledVocabularyName")
+                                    or kw.get("controlled_vocabulary_name")
+                                    if isinstance(kw, dict)
+                                    else None
+                                ),
+                                vocab_uri=(
+                                    kw.get("ControlledVocabularyURN")
+                                    or kw.get("controlled_vocabulary_urn")
+                                    if isinstance(kw, dict)
+                                    else None
+                                ),
+                            )
                         )
                 for subj in _as_list(top.get("Subject") or top.get("subject")):
                     term = _text_of(subj)
                     if term:
+                        ml_inner = (
+                            subj.get("MultilingualStringValue") if isinstance(subj, dict) else None
+                        )
                         meta.subjects.topics.append(
-                            StudyKeywordEntry(term=term, lang=_lang_of(subj))
+                            StudyKeywordEntry(
+                                term=term,
+                                lang=_lang_of(ml_inner) or _lang_of(subj),
+                                vocab=(
+                                    subj.get("ControlledVocabularyName")
+                                    or subj.get("controlled_vocabulary_name")
+                                    if isinstance(subj, dict)
+                                    else None
+                                ),
+                                vocab_uri=(
+                                    subj.get("ControlledVocabularyURN")
+                                    or subj.get("controlled_vocabulary_urn")
+                                    if isinstance(subj, dict)
+                                    else None
+                                ),
+                            )
                         )
 
     for fi in _as_list(raw_value.get("FundingInformation") or raw_value.get("funding_information")):
@@ -548,6 +657,73 @@ def extract_study_metadata_from_ddil(
         if _text_of(note):
             meta.notes.append(_text_of(note))
 
+    # Resolve linked Universe, DataCollection, Methodology, and OtherMaterial items if available
+    if rel:
+        for u_ref in _as_list(
+            raw_value.get("UniverseReference") or raw_value.get("universe_reference")
+        ):
+            u_urn = u_ref.get("URN") if isinstance(u_ref, dict) else None
+            u_obj = rel.get(u_urn) if u_urn else None
+            if isinstance(u_obj, dict):
+                meta.coverage.universe.extend(
+                    _extract_ml_entries(u_obj.get("Description") or u_obj.get("description"))
+                )
+
+        for dc_ref in _as_list(
+            raw_value.get("DataCollectionReference") or raw_value.get("data_collection_reference")
+        ):
+            dc_urn = dc_ref.get("URN") if isinstance(dc_ref, dict) else None
+            dc_obj = rel.get(dc_urn) if dc_urn else None
+            if not isinstance(dc_obj, dict):
+                continue
+            for ce in _as_list(dc_obj.get("CollectionEvent") or dc_obj.get("collection_event")):
+                if not isinstance(ce, dict):
+                    continue
+                cd = _format_cogs_date(
+                    ce.get("DataCollectionDate") or ce.get("data_collection_date")
+                )
+                if cd:
+                    meta.coverage.collection_dates.append(StudyDateRange(date=cd))
+                for moc in _as_list(ce.get("ModeOfCollection") or ce.get("mode_of_collection")):
+                    txt = _text_of(moc)
+                    if txt:
+                        meta.methodology.collection_mode.append(txt)
+                for org_ref in _as_list(ce.get("DataCollectorOrganizationReference")):
+                    o_urn = org_ref.get("URN") if isinstance(org_ref, dict) else None
+                    o_obj = rel.get(o_urn) if o_urn else None
+                    if isinstance(o_obj, dict):
+                        oname = _text_of(
+                            o_obj.get("OrganizationIdentification") or o_obj.get("OrganizationName")
+                        )
+                        if oname:
+                            meta.methodology.data_collector.append(StudyAgentEntry(name=oname))
+
+            for m_ref in _as_list(
+                dc_obj.get("MethodologyReference") or dc_obj.get("methodology_reference")
+            ):
+                m_urn = m_ref.get("URN") if isinstance(m_ref, dict) else None
+                m_obj = rel.get(m_urn) if m_urn else None
+                if not isinstance(m_obj, dict):
+                    continue
+                for tm in _as_list(m_obj.get("TimeMethod") or m_obj.get("time_method")):
+                    if _text_of(tm):
+                        meta.methodology.time_method.append(_text_of(tm))
+                for sp in _as_list(
+                    m_obj.get("SamplingProcedure") or m_obj.get("sampling_procedure")
+                ):
+                    if _text_of(sp):
+                        meta.methodology.sampling_procedure.append(_text_of(sp))
+
+        for item_obj in rel.values():
+            if not isinstance(item_obj, dict):
+                continue
+            if item_obj.get("$type") == "OtherMaterial":
+                mat_type = _text_of(item_obj.get("TypeOfMaterial")).lower()
+                if mat_type in ("relatedstudy", "relatedpublication", "relatedmaterial"):
+                    desc = _text_of(item_obj.get("Description"))
+                    if desc:
+                        meta.related_materials.append(desc)
+
     year_from_uap: str | None = None
     for uap in _as_list(raw_value.get("UserAttributePair") or raw_value.get("user_attribute_pair")):
         if isinstance(uap, dict):
@@ -560,6 +736,7 @@ def extract_study_metadata_from_ddil(
     year = _first_year(
         year_from_uap,
         meta.citation.publication_date,
+        *(d.date or d.start for d in meta.coverage.collection_dates),
         *(d.date or d.start for d in meta.coverage.temporal),
     )
     return external_ref, year, meta.to_compact_dict()
@@ -574,3 +751,58 @@ def extract_study_metadata(
         return extract_study_metadata_from_ddic(stdy_dscr)
     ext_ref, year, compact = extract_study_metadata_from_ddil(raw_value)
     return ext_ref, year, compact, {}
+
+
+def find_sibling_ddic_source(source_path: Path) -> Path | None:
+    """Locate the original DDI-C XML file alongside an upgraded ``.ddi40.*`` artifact."""
+    name = source_path.name
+    candidates: list[Path] = []
+    for marker in (".ddi40.json", ".ddi40.jsonl", ".ddi40.xml", ".ddi33.xml"):
+        if name.endswith(marker):
+            stem = name[: -len(marker)]
+            candidates.append(source_path.with_name(f"{stem}.xml"))
+            if not stem.endswith(".ddic"):
+                candidates.append(source_path.with_name(f"{stem}.ddic.xml"))
+            break
+    for cand in candidates:
+        if cand.is_file() and cand.resolve() != source_path.resolve():
+            return cand
+    return None
+
+
+def load_sibling_ddic_study_metadata(
+    source_path: Path,
+) -> tuple[str | None, int | None, dict[str, Any]]:
+    """Extract rich study metadata from a sibling DDI-C XML file if one exists."""
+    ddic_path = find_sibling_ddic_source(source_path)
+    if ddic_path is None:
+        return None, None, {}
+    try:
+        from dartfx.ddi.ddicodebook.utils import loadxml
+
+        cb = loadxml(str(ddic_path))
+        data = cb.model_dump(by_alias=True, exclude_none=True)
+        stdy = data.get("stdyDscr")
+        if isinstance(stdy, list) and stdy:
+            stdy = stdy[0]
+        if isinstance(stdy, dict):
+            ext_ref, year, meta, _ = extract_study_metadata_from_ddic(stdy)
+            return ext_ref, year, meta
+    except Exception:
+        pass
+    return None, None, {}
+
+
+def merge_study_metadata(base: dict[str, Any], enrichment: dict[str, Any]) -> dict[str, Any]:
+    """Deep-merge ``enrichment`` into ``base``, preserving non-empty values from both."""
+    if not enrichment:
+        return dict(base)
+    if not base:
+        return dict(enrichment)
+    merged: dict[str, Any] = dict(enrichment)
+    for k, v in base.items():
+        if k not in merged or not merged[k]:
+            merged[k] = v
+        elif isinstance(v, dict) and isinstance(merged[k], dict):
+            merged[k] = merge_study_metadata(v, merged[k])
+    return merged

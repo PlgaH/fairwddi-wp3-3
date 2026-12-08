@@ -169,8 +169,16 @@ def test_ddic_import_preserves_study_metadata_and_roundtrips(db, tmp_path: Path)
 def test_ddil_study_metadata_extractor():
     raw_ddil = {
         "Citation": {
-            "Creator": [{"CreatorName": {"StringValue": "Sciences Po CDSP"}}],
-            "Publisher": [{"PublisherName": {"StringValue": "CDSP"}}],
+            "Creator": [
+                {
+                    "CreatorName": {
+                        "Name": [{"@language": "en", "@value": "Sciences Po CDSP"}]
+                    }
+                }
+            ],
+            "Publisher": [
+                {"PublisherName": {"Name": [{"@language": "en", "@value": "CDSP"}]}}
+            ],
             "PublicationDate": {"SimpleDate": "2025-11-01"},
             "InternationalIdentifier": [
                 {"IdentifierContent": "doi:10.21410/dshs_2025", "ManagingAgency": "DOI"}
@@ -181,7 +189,7 @@ def test_ddil_study_metadata_extractor():
             "TemporalCoverage": [
                 {"ReferenceDate": [{"StartDate": "2025-01", "EndDate": "2025-12"}]}
             ],
-            "TopicalCoverage": [{"Keyword": [{"value": "Elections", "lang": "en"}]}],
+            "TopicalCoverage": [{"Keyword": [{"@value": "Elections", "@language": "en"}]}],
         },
         "AnalysisUnit": ["Individual"],
         "KindOfData": ["Survey data"],
@@ -190,6 +198,64 @@ def test_ddil_study_metadata_extractor():
     assert ext_ref == "doi:10.21410/dshs_2025"
     assert year == 2025
     assert compact["citation"]["creators"][0]["name"] == "Sciences Po CDSP"
+    assert compact["citation"]["publishers"][0]["name"] == "CDSP"
     assert compact["citation"]["series_name"] == "ELIPSS Panel"
     assert compact["coverage"]["temporal"][0]["start"] == "2025-01"
     assert compact["subjects"]["keywords"][0]["term"] == "Elections"
+
+
+def test_ddic_upgrade_to_ddi40_import_export_without_sibling(db, tmp_path: Path):
+    """True end-to-end: DDI-C -> upgrade to DDI 4.0 JSON -> import (no sibling XML) -> export."""
+    from fairwddi.importer.preflight import upgrade_ddic_to_ddil
+
+    src_dir = tmp_path / "src"
+    iso_dir = tmp_path / "isolated"
+    src_dir.mkdir()
+    iso_dir.mkdir()
+
+    src_xml = src_dir / "elipss_2026.ddic.xml"
+    src_xml.write_text(RICH_DDIC_26_XML, encoding="utf-8")
+
+    ddi4_path = iso_dir / "elipss_2026_upgraded.ddi40.json"
+    upgrade_ddic_to_ddil(src_xml, output_path=ddi4_path, output_format="ddi4-json")
+    assert ddi4_path.exists()
+
+    # Import ONLY the upgraded .ddi40.json from an isolated directory (zero sibling XML!)
+    plan = plan_import(ddi4_path, auto_approve=True)
+    execute_import(plan)
+
+    su = StudyUnit.objects.first()
+    assert su is not None
+    assert su.external_ref == "doi:10.21410/dshs_elipss_2026"
+    assert su.year == 2026
+    assert su.metadata["citation"]["creators"][0]["name"] == "CDSP Research Team"
+    assert su.metadata["citation"]["series_name"] == "ELIPSS Longitudinal Panel"
+    assert any(
+        d["name"] == "Quetelet-PROGEDO-Diffusion"
+        for d in su.metadata["citation"].get("distributors", [])
+    )
+    assert any(
+        kw["term"] == "Political trust" and kw.get("vocab") == "ELSST"
+        for kw in su.metadata["subjects"]["keywords"]
+    )
+    assert any(
+        "Probability: Stratified" in s for s in su.metadata["methodology"]["sampling_procedure"]
+    )
+    assert any(
+        "CAWI" in m for m in su.metadata["methodology"]["collection_mode"]
+    )
+    assert su.metadata["coverage"]["universe"]
+
+    # Export back to DDI-C 2.6 and DDI-L 3.3 (strict)
+    ddic_out = export_metadata(f"study:{su.urn}", "ddic26", validate_output=True)
+    assert ddic_out.manifest.validated is True
+    assert "CDSP Research Team" in ddic_out.content
+    assert "ELIPSS Longitudinal Panel" in ddic_out.content
+    assert "Political trust" in ddic_out.content
+    assert "Probability: Stratified" in ddic_out.content
+    assert "Quetelet-PROGEDO-Diffusion" in ddic_out.content
+
+    ddil33_out = export_metadata(f"study:{su.urn}", "ddil33", packaging="instance", strict=True)
+    assert ddil33_out.manifest.validated is True
+    assert "CDSP Research Team" in ddil33_out.content
+    assert "Political trust" in ddil33_out.content

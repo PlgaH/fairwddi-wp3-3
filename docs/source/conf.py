@@ -75,8 +75,8 @@ except Exception as e:
 project = "FAIRwDDI Lifecycle"
 copyright = "2026, Centre des Données Socio-Politiques (CDSP), Sciences Po / CNRS"
 author = "CDSP / Sciences Po & CNRS"
-release = "0.1.0"
-version = "0.1.0"
+release = "0.1.1"
+version = "0.1.1"
 
 # -- General configuration ---------------------------------------------------
 extensions = [

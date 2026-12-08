@@ -2,7 +2,21 @@
 
 All notable changes to `fairwddi-lifecycle` are documented in this file.
 
-## [Unreleased] - 2026-12-06
+## [0.1.1] - 2026-12-07
+
+### Fixed
+- **DDI-L 4.0 Study Metadata & Context Resolution (`dartfx-ddi` `f1cd4bc4`)**:
+  - Updated `extract_study_metadata_from_ddil()` to parse COGS DDI 4.0 `@value`/`@language`/`Name`/`MultilingualStringValue` fields, `GYear`/`GYearMonth`/`Date` COGS dates, `PublisherRole` (`Distributor` vs. `Producer`), `ContributorRole`, and `ControlledVocabularyName`/`ControlledVocabularyURN`.
+  - Resolved linked `Universe`, `DataCollection`, `Methodology`, `OtherMaterial`, and `Organization` objects from the same streamed DDI-L document into `StudyUnit.metadata`, with automatic sibling `.ddic.xml` fallback for legacy artifacts.
+  - Added `<othrStdyMat><relStdy>` export support in `DdiCodebook26Serializer`.
+- **Re-Import Enrichment & Rollback (`fairwddi.importer.loader`)**:
+  - Enriched existing `StudyUnit` rows (`metadata`, `external_ref`, `year`) on `reuse` during re-imports.
+  - Fixed `undo_import()` (`--force-reload`) to remove batch-owned `StudyInstrument` links between reused `StudyUnit`s and newly created `Instrument`s before external-reference checks.
+
+### Changed
+- Upgraded `dartfx-ddi` dependency to `0.4.0` (`f1cd4bc4`).
+
+## [0.1.0] - 2026-12-06
 
 ### Added
 - **Minimal CLI Search (`fairwddi search`)**:
